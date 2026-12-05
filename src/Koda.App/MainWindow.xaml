@@ -10,7 +10,7 @@
         WindowStyle="None"
         AllowsTransparency="False"
         ResizeMode="CanResize"
-        Background="{StaticResource BgCanvas}">
+        Background="{DynamicResource BgCanvas}">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="52"
                       ResizeBorderThickness="6"
@@ -19,7 +19,10 @@
                       UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>
 
-    <Border BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" Background="{StaticResource BgCanvas}">
+    <Border x:Name="RootFrame"
+            BorderBrush="{DynamicResource BorderHairline}"
+            BorderThickness="1"
+            Background="{DynamicResource BgCanvas}">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="52" />
@@ -37,27 +40,27 @@
 
                 <!-- Brand Wordmark + Hardware Pill -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse x:Name="BrandDot" Width="8" Height="8" Fill="{StaticResource AccentBrush}" Margin="0,0,10,0" />
+                    <Ellipse x:Name="BrandDot" Width="8" Height="8" Fill="{DynamicResource AccentBrush}" Margin="0,0,10,0" />
                     <TextBlock Text="KODA"
                                FontFamily="{StaticResource DisplayFont}"
                                FontSize="13.5"
                                FontWeight="SemiBold"
-                               Foreground="{StaticResource InkPrimary}"
+                               Foreground="{DynamicResource InkPrimary}"
                                VerticalAlignment="Center" />
-                    <TextBlock Text="·" Margin="10,0" Foreground="{StaticResource InkMuted}" VerticalAlignment="Center" />
-                    <Border Background="{StaticResource BgSurface}"
-                            BorderBrush="{StaticResource BorderHairline}"
+                    <TextBlock Text="·" Margin="10,0" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" />
+                    <Border Background="{DynamicResource BgSurface}"
+                            BorderBrush="{DynamicResource BorderHairline}"
                             BorderThickness="1"
                             CornerRadius="12"
                             Padding="10,4"
                             WindowChrome.IsHitTestVisibleInChrome="True">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse x:Name="HeaderBleDot" Width="6" Height="6" Fill="{StaticResource InkMuted}" Margin="0,0,7,0" />
+                            <Ellipse x:Name="HeaderBleDot" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,7,0" />
                             <TextBlock x:Name="HeaderRemoteText" Text="未连接 G9N9N"
-                                       FontSize="11.5" Foreground="{StaticResource InkSecondary}" VerticalAlignment="Center" />
+                                       FontSize="11.5" Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
                             <TextBlock x:Name="HeaderMetaText" Text=""
                                        FontFamily="{StaticResource MonoFont}" FontSize="11"
-                                       Foreground="{StaticResource InkMuted}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                       Foreground="{DynamicResource InkMuted}" Margin="8,0,0,0" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -66,8 +69,8 @@
                 <Border Grid.Column="1"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"
-                        Background="{StaticResource BgSurface}"
-                        BorderBrush="{StaticResource BorderHairline}"
+                        Background="{DynamicResource BgSurface}"
+                        BorderBrush="{DynamicResource BorderHairline}"
                         BorderThickness="1"
                         CornerRadius="8"
                         Padding="3"
@@ -79,18 +82,33 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Window Chrome Controls -->
+                <!-- Theme Toggle + Window Chrome Controls -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
-                    <Button Style="{StaticResource ChromeButton}" Click="OnMinimizeClick" ToolTip="最小化">
+                    <Button x:Name="BtnThemeToggle" Style="{StaticResource ChromeButton}" Click="OnThemeToggleClick" ToolTip="切换深色 / 浅色外观" Margin="0,0,4,0">
+                        <Grid Width="14" Height="14">
+                            <!-- Sun icon (shown in Dark mode to switch to Light) -->
+                            <Path x:Name="IconSun"
+                                  Data="M 7 3.8 A 3.2 3.2 0 1 0 7 10.2 A 3.2 3.2 0 1 0 7 3.8 M 7 0.8 L 7 2.2 M 7 11.8 L 7 13.2 M 0.8 7 L 2.2 7 M 11.8 7 L 13.2 7 M 2.6 2.6 L 3.6 3.6 M 10.4 10.4 L 11.4 11.4 M 11.4 2.6 L 10.4 3.6 M 3.6 10.4 L 2.6 11.4"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            <!-- Crescent moon icon (shown in Light mode to switch to Dark) -->
+                            <Path x:Name="IconMoon" Visibility="Collapsed"
+                                  Data="M 11.5 8.8 A 4.8 4.8 0 0 1 5.2 2.5 A 5.2 5.2 0 1 0 11.5 8.8 Z"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  StrokeThickness="1.2" StrokeLineJoin="Round" />
+                        </Grid>
+                    </Button>
+                    <Border Width="1" Height="14" Background="{DynamicResource BorderHairline}" Margin="2,0,6,0" VerticalAlignment="Center" />
+                    <Button x:Name="BtnMinimize" Style="{StaticResource ChromeButton}" Click="OnMinimizeClick" ToolTip="最小化">
                         <Path Data="M 0 0 L 10 0" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" />
                     </Button>
-                    <Button Style="{StaticResource ChromeButton}" Click="OnCloseClick" ToolTip="隐藏到托盘">
+                    <Button x:Name="BtnClose" Style="{StaticResource ChromeButton}" Click="OnCloseClick" ToolTip="隐藏到托盘">
                         <Path Data="M 0 0 L 9 9 M 9 0 L 0 9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" />
                     </Button>
                 </StackPanel>
             </Grid>
 
-            <Border Grid.Row="1" Background="{StaticResource BorderHairline}" />
+            <Border Grid.Row="1" Background="{DynamicResource BorderHairline}" />
 
             <!-- Main Two-Column Studio Workspace -->
             <Grid Grid.Row="2">
@@ -101,7 +119,7 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- Left Stage: Interactive G9N9N Hardware Canvas -->
-                <Grid Grid.Column="0" Background="{StaticResource BgSurface}">
+                <Grid Grid.Column="0" Background="{DynamicResource BgSurface}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
@@ -113,7 +131,7 @@
                                               VerticalAlignment="Center" />
 
                     <!-- Quiet Hardware Telemetry Strip -->
-                    <Border Grid.Row="1" BorderBrush="{StaticResource BorderHairline}" BorderThickness="0,1,0,0" Padding="20,14">
+                    <Border Grid.Row="1" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="0,1,0,0" Padding="20,14">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
@@ -128,11 +146,13 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="PhaseBadgeText" Grid.Column="0" Text="待命"
+                                <TextBlock x:Name="PhaseBadgeText" Grid.Column="0" Text="等待遥控器"
                                            FontFamily="{StaticResource MonoFont}" FontSize="11"
-                                           Foreground="{StaticResource InkSecondary}" VerticalAlignment="Center" />
-                                <Border Grid.Column="1" Height="4" CornerRadius="2" Background="{StaticResource BgCanvas}" Margin="12,0" VerticalAlignment="Center">
-                                    <Border x:Name="LiveLevelFill" HorizontalAlignment="Left" Width="0" CornerRadius="2" Background="{StaticResource AccentBrush}" />
+                                           Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
+                                <Border x:Name="LiveLevelTrack" Grid.Column="1" Height="4" CornerRadius="2"
+                                        Background="{DynamicResource BgElevated}" Margin="12,0"
+                                        VerticalAlignment="Center" ClipToBounds="True">
+                                    <Border x:Name="LiveLevelFill" HorizontalAlignment="Left" Width="0" CornerRadius="2" Background="{DynamicResource AccentBrush}" />
                                 </Border>
                                 <Button Grid.Column="2" x:Name="BtnReconnect" Content="重连" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Click="OnReconnectClick" />
                             </Grid>
@@ -145,26 +165,26 @@
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse x:Name="DotBle" Width="6" Height="6" Fill="{StaticResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="BLE" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{StaticResource InkSecondary}" />
+                                    <Ellipse x:Name="DotBle" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
+                                    <TextBlock Text="BLE" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Ellipse x:Name="DotEtw" Width="6" Height="6" Fill="{StaticResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="ETW 4ms" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{StaticResource InkSecondary}" />
+                                    <Ellipse x:Name="DotEtw" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
+                                    <TextBlock Text="ETW 4ms" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                    <Ellipse x:Name="DotAudio" Width="6" Height="6" Fill="{StaticResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="VB-CABLE" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{StaticResource InkSecondary}" />
+                                    <Ellipse x:Name="DotAudio" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
+                                    <TextBlock Text="VB-CABLE" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
                             </Grid>
                         </Grid>
                     </Border>
                 </Grid>
 
-                <Border Grid.Column="1" Background="{StaticResource BorderHairline}" />
+                <Border Grid.Column="1" Background="{DynamicResource BorderHairline}" />
 
                 <!-- Right Inspector Stage -->
-                <Grid Grid.Column="2" Background="{StaticResource BgCanvas}">
+                <Grid Grid.Column="2" Background="{DynamicResource BgCanvas}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
@@ -184,15 +204,15 @@
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock x:Name="SelectedBtnTitle" Text="Netflix"
                                                    FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource InkPrimary}" />
-                                        <Border x:Name="FastPathChip" Background="{StaticResource AccentDimBrush}"
+                                                   Foreground="{DynamicResource InkPrimary}" />
+                                        <Border x:Name="FastPathChip" Background="{DynamicResource AccentDimBrush}"
                                                 CornerRadius="5" Padding="8,3" Margin="12,0,0,0" VerticalAlignment="Center">
                                             <TextBlock Text="ETW 零跳直达" FontFamily="{StaticResource SansFont}" FontSize="11"
-                                                       FontWeight="Medium" Foreground="{StaticResource AccentHoverBrush}" />
+                                                       FontWeight="Medium" Foreground="{DynamicResource AccentChipInk}" />
                                         </Border>
                                     </StackPanel>
                                     <TextBlock x:Name="SelectedBtnSub" Text="点击左侧遥控器按键即可切换配置；按下实体键实时高亮"
-                                               FontSize="12" Foreground="{StaticResource InkMuted}" Margin="0,5,0,0" />
+                                               FontSize="12" Foreground="{DynamicResource InkMuted}" Margin="0,5,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
@@ -203,24 +223,24 @@
 
                             <!-- Native Assistant Info Panel (shown only when Assistant is selected) -->
                             <Border x:Name="PanelAssistantInfo" Visibility="Collapsed"
-                                    Background="{StaticResource BgSurface}"
-                                    BorderBrush="{StaticResource BorderHairline}"
+                                    Background="{DynamicResource BgSurface}"
+                                    BorderBrush="{DynamicResource BorderHairline}"
                                     BorderThickness="1"
                                     CornerRadius="10"
                                     Padding="20"
                                     Margin="0,0,0,18">
                                 <StackPanel>
-                                    <TextBlock Text="物理语音键行为" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource InkPrimary}" Margin="0,0,0,6" />
+                                    <TextBlock Text="物理语音键行为" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,0,0,6" />
                                     <TextBlock Text="物理语音键由 G9N9N 固件直接触发 ATVV 通道，不经过常规按键映射。可在此切换其原生触发方式："
-                                               TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource InkSecondary}" Margin="0,0,0,16" />
+                                               TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,16" />
                                     <ComboBox x:Name="ComboNativeVoiceMode" Style="{StaticResource StudioComboBox}" SelectionChanged="OnNativeVoiceModeChanged" />
                                 </StackPanel>
                             </Border>
 
                             <!-- Mappable Triggers Card -->
                             <Border x:Name="PanelButtonEditor"
-                                    Background="{StaticResource BgSurface}"
-                                    BorderBrush="{StaticResource BorderHairline}"
+                                    Background="{DynamicResource BgSurface}"
+                                    BorderBrush="{DynamicResource BorderHairline}"
                                     BorderThickness="1"
                                     CornerRadius="10"
                                     Padding="22">
@@ -232,17 +252,18 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="单击" FontSize="13" FontWeight="Medium" Foreground="{StaticResource InkPrimary}" />
-                                            <TextBlock Text="Single" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{StaticResource InkMuted}" />
+                                            <TextBlock Text="单击" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock Text="Single" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboSingle" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
                                             <TextBox x:Name="ParamSingle" Style="{StaticResource StudioTextBox}" Margin="0,8,0,0" Visibility="Collapsed"
-                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown" />
+                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown"
+                                                     GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                         </StackPanel>
                                     </Grid>
 
-                                    <Border Height="1" Background="{StaticResource BorderHairline}" Margin="0,0,0,16" />
+                                    <Border Height="1" Background="{DynamicResource BorderHairline}" Margin="0,0,0,16" />
 
                                     <!-- Double Click -->
                                     <Grid Margin="0,0,0,16">
@@ -251,17 +272,18 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="双击" FontSize="13" FontWeight="Medium" Foreground="{StaticResource InkPrimary}" />
-                                            <TextBlock Text="Double" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{StaticResource InkMuted}" />
+                                            <TextBlock Text="双击" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock Text="Double" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboDouble" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
                                             <TextBox x:Name="ParamDouble" Style="{StaticResource StudioTextBox}" Margin="0,8,0,0" Visibility="Collapsed"
-                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown" />
+                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown"
+                                                     GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                         </StackPanel>
                                     </Grid>
 
-                                    <Border Height="1" Background="{StaticResource BorderHairline}" Margin="0,0,0,16" />
+                                    <Border Height="1" Background="{DynamicResource BorderHairline}" Margin="0,0,0,16" />
 
                                     <!-- Long Press -->
                                     <Grid>
@@ -270,13 +292,14 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="长按" FontSize="13" FontWeight="Medium" Foreground="{StaticResource InkPrimary}" />
-                                            <TextBlock Text="Hold" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{StaticResource InkMuted}" />
+                                            <TextBlock Text="长按" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock Text="Hold" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboLong" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
                                             <TextBox x:Name="ParamLong" Style="{StaticResource StudioTextBox}" Margin="0,8,0,0" Visibility="Collapsed"
-                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown" />
+                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown"
+                                                     GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                         </StackPanel>
                                     </Grid>
                                 </StackPanel>
@@ -290,8 +313,8 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="SmartVoiceHintText"
                                            Text="设为纯「智能语音」的按键自动启用 ETW 零跳直达：短按免提开关，长按松手即停。"
-                                           FontSize="11.5" Foreground="{StaticResource InkMuted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
-                                <Button Grid.Column="1" Content="恢复默认" Style="{StaticResource GhostButton}" Click="OnResetBindingsClick" />
+                                           FontSize="11.5" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
+                                <Button Grid.Column="1" x:Name="BtnResetBindings" Content="恢复默认" Style="{StaticResource GhostButton}" Click="OnResetBindingsClick" />
                             </Grid>
                         </StackPanel>
                     </ScrollViewer>
@@ -301,10 +324,10 @@
                         <StackPanel>
                             <TextBlock Text="语音与听写引擎" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
                             <TextBlock Text="语音通道" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
-                                       Foreground="{StaticResource InkPrimary}" Margin="0,0,0,20" />
+                                       Foreground="{DynamicResource InkPrimary}" Margin="0,0,0,20" />
 
                             <!-- Dictation Engine Card -->
-                            <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}"
+                            <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}"
                                     BorderThickness="1" CornerRadius="10" Padding="22" Margin="0,0,0,16">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,14">
@@ -332,14 +355,16 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="听写快捷键" Style="{StaticResource FieldLabel}" />
                                         <TextBox x:Name="BoxDictationShortcut" Grid.Column="1" Style="{StaticResource StudioTextBox}"
-                                                 ToolTip="点击输入框并按下目标快捷键，或手动输入如 Shift+Ctrl+Win"
-                                                 PreviewKeyDown="OnDictationShortcutKeyDown" TextChanged="OnDictationShortcutTextChanged" />
+                                                 ctrl:TextBoxAssist.Placeholder="点击此处后直接按下组合键，如 Shift+Ctrl+Win"
+                                                 ToolTip="点击输入框后直接按下目标组合键（按 Backspace 清空）"
+                                                 PreviewKeyDown="OnDictationShortcutKeyDown" TextChanged="OnDictationShortcutTextChanged"
+                                                 GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                     </Grid>
                                 </StackPanel>
                             </Border>
 
                             <!-- Acoustic & Timing Precision Card -->
-                            <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}"
+                            <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}"
                                     BorderThickness="1" CornerRadius="10" Padding="22" Margin="0,0,0,16">
                                 <StackPanel>
                                     <!-- Mic Gain -->
@@ -355,7 +380,7 @@
                                                 ValueChanged="OnGainSliderChanged" />
                                         <TextBlock x:Name="LabelGainValue" Grid.Column="2" Text="+10 dB"
                                                    FontFamily="{StaticResource MonoFont}" FontSize="12"
-                                                   Foreground="{StaticResource InkPrimary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                   Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                     </Grid>
 
                                     <!-- Hold vs Tap Threshold -->
@@ -371,7 +396,7 @@
                                                 ValueChanged="OnHoldSliderChanged" />
                                         <TextBlock x:Name="LabelHoldValue" Grid.Column="2" Text="550 ms"
                                                    FontFamily="{StaticResource MonoFont}" FontSize="12"
-                                                   Foreground="{StaticResource InkPrimary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                   Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                     </Grid>
 
                                     <!-- Auto Stop -->
@@ -387,7 +412,7 @@
                             </Border>
 
                             <!-- Reliability & HUD Switches -->
-                            <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}"
+                            <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}"
                                     BorderThickness="1" CornerRadius="10" Padding="22">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,14">
@@ -396,15 +421,15 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,16,0">
-                                            <TextBlock Text="静音流自动自愈" FontSize="13" FontWeight="Medium" Foreground="{StaticResource InkPrimary}" />
+                                            <TextBlock Text="静音流自动自愈" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
                                             <TextBlock Text="录音启动后若无音频包或音量归零，自动重置麦克风并解除 VB-CABLE 静音，不中断听写"
-                                                       FontSize="11.5" Foreground="{StaticResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                       FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                         </StackPanel>
                                         <CheckBox x:Name="ToggleSilentHeal" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="True"
                                                   Checked="OnVoiceSwitchChanged" Unchecked="OnVoiceSwitchChanged" />
                                     </Grid>
 
-                                    <Border Height="1" Background="{StaticResource BorderHairline}" Margin="0,0,0,14" />
+                                    <Border Height="1" Background="{DynamicResource BorderHairline}" Margin="0,0,0,14" />
 
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -412,9 +437,9 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,16,0">
-                                            <TextBlock Text="悬浮语音指示条" FontSize="13" FontWeight="Medium" Foreground="{StaticResource InkPrimary}" />
+                                            <TextBlock Text="悬浮语音指示条" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
                                             <TextBlock Text="录音期间在屏幕底部居中显示极简电平与计时胶囊（不抢占窗口焦点）"
-                                                       FontSize="11.5" Foreground="{StaticResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                       FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                         </StackPanel>
                                         <CheckBox x:Name="ToggleVoiceHud" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="True"
                                                   Checked="OnVoiceSwitchChanged" Unchecked="OnVoiceSwitchChanged" />
@@ -435,7 +460,7 @@
                                 <StackPanel>
                                     <TextBlock Text="硬件遥测与系统" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
                                     <TextBlock Text="诊断台" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
-                                               Foreground="{StaticResource InkPrimary}" />
+                                               Foreground="{DynamicResource InkPrimary}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
                                     <Button Content="重新自检" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="OnRefreshHealthClick" />
@@ -445,77 +470,91 @@
 
                             <!-- 4 Precision Metric Tiles -->
                             <UniformGrid Columns="4" Margin="0,0,0,16">
-                                <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,8,0">
+                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,8,0">
                                     <StackPanel>
                                         <TextBlock Text="最近开麦" Style="{StaticResource MicroLabel}" />
-                                        <TextBlock x:Name="MetricOpenMs" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource InkPrimary}" Margin="0,6,0,0" />
+                                        <TextBlock x:Name="MetricOpenMs" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0">
+                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0">
                                     <StackPanel>
                                         <TextBlock Text="最近收尾" Style="{StaticResource MicroLabel}" />
-                                        <TextBlock x:Name="MetricCloseMs" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource InkPrimary}" Margin="0,6,0,0" />
+                                        <TextBlock x:Name="MetricCloseMs" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0">
+                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0">
                                     <StackPanel>
                                         <TextBlock Text="峰值电平" Style="{StaticResource MicroLabel}" />
-                                        <TextBlock x:Name="MetricPeak" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource InkPrimary}" Margin="0,6,0,0" />
+                                        <TextBlock x:Name="MetricPeak" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="8,0,0,0">
+                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="8,0,0,0">
                                     <StackPanel>
                                         <TextBlock Text="静音自愈" Style="{StaticResource MicroLabel}" />
-                                        <TextBlock x:Name="MetricHeals" Text="0" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource InkPrimary}" Margin="0,6,0,0" />
+                                        <TextBlock x:Name="MetricHeals" Text="0" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
                             </UniformGrid>
 
                             <!-- Subsystem Readiness List -->
-                            <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="20" Margin="0,0,0,16">
+                            <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="20" Margin="0,0,0,16">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,10">
                                         <TextBlock Text="音频管线 (VB-CABLE)" Style="{StaticResource FieldLabel}" />
-                                        <TextBlock x:Name="DiagAudioText" Text="检测中…" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{StaticResource InkPrimary}" HorizontalAlignment="Right" />
+                                        <TextBlock x:Name="DiagAudioText" Text="检测中…" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
                                         <TextBlock Text="低延迟按键捕获 (BthPort ETW)" Style="{StaticResource FieldLabel}" />
-                                        <TextBlock x:Name="DiagEtwText" Text="未启动" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{StaticResource InkPrimary}" HorizontalAlignment="Right" />
+                                        <TextBlock x:Name="DiagEtwText" Text="未启动" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
                                         <TextBlock Text="虚拟按键驱动 (USB/IP)" Style="{StaticResource FieldLabel}" />
-                                        <TextBlock x:Name="DiagUsbText" Text="就绪" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{StaticResource InkPrimary}" HorizontalAlignment="Right" />
+                                        <TextBlock x:Name="DiagUsbText" Text="就绪" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" />
                                     </Grid>
                                     <Grid>
                                         <TextBlock Text="固件与供电" Style="{StaticResource FieldLabel}" />
-                                        <TextBlock x:Name="DiagFirmwareText" Text="等待连接" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{StaticResource InkPrimary}" HorizontalAlignment="Right" />
+                                        <TextBlock x:Name="DiagFirmwareText" Text="等待连接" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" />
                                     </Grid>
                                 </StackPanel>
                             </Border>
 
                             <!-- System Preferences -->
-                            <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="20" Margin="0,0,0,16">
+                            <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="20" Margin="0,0,0,16">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,12">
-                                        <TextBlock Text="开机自动启动（静默驻留托盘）" Style="{StaticResource FieldLabel}" Foreground="{StaticResource InkPrimary}" />
+                                        <TextBlock Text="界面外观" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" />
+                                        <Border HorizontalAlignment="Right"
+                                                Background="{DynamicResource BgCanvas}"
+                                                BorderBrush="{DynamicResource BorderHairline}"
+                                                BorderThickness="1"
+                                                CornerRadius="7"
+                                                Padding="2">
+                                            <StackPanel Orientation="Horizontal">
+                                                <RadioButton x:Name="RadioThemeDark" GroupName="ThemeMode" Content="深色" Style="{StaticResource SegmentTab}" Padding="12,4" FontSize="11.5" Checked="OnThemeRadioChanged" />
+                                                <RadioButton x:Name="RadioThemeLight" GroupName="ThemeMode" Content="浅色" Style="{StaticResource SegmentTab}" Padding="12,4" FontSize="11.5" Checked="OnThemeRadioChanged" />
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,12">
+                                        <TextBlock Text="开机自动启动（静默驻留托盘）" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" />
                                         <CheckBox x:Name="ToggleStartup" Style="{StaticResource PillToggle}" HorizontalAlignment="Right" Checked="OnSystemSwitchChanged" Unchecked="OnSystemSwitchChanged" />
                                     </Grid>
                                     <Grid>
-                                        <TextBlock Text="关闭主窗口时最小化到托盘" Style="{StaticResource FieldLabel}" Foreground="{StaticResource InkPrimary}" />
+                                        <TextBlock Text="关闭主窗口时最小化到托盘" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" />
                                         <CheckBox x:Name="ToggleTrayClose" Style="{StaticResource PillToggle}" IsChecked="True" HorizontalAlignment="Right" Checked="OnSystemSwitchChanged" Unchecked="OnSystemSwitchChanged" />
                                     </Grid>
                                 </StackPanel>
                             </Border>
 
                             <!-- Live Monospace Event Tail -->
-                            <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="14">
+                            <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="14">
                                 <StackPanel>
                                     <TextBlock Text="运行日志" Style="{StaticResource MicroLabel}" Margin="2,0,0,8" />
                                     <TextBox x:Name="LogTailBox"
                                              IsReadOnly="True"
                                              Background="Transparent"
                                              BorderThickness="0"
-                                             Foreground="{StaticResource InkSecondary}"
+                                             Foreground="{DynamicResource InkSecondary}"
                                              FontFamily="{StaticResource MonoFont}"
                                              FontSize="10.5"
                                              Height="132"
@@ -529,11 +568,11 @@
 
                     <!-- Subtle Toast Notice Banner -->
                     <Border x:Name="NoticeBanner" Grid.Row="1" Visibility="Collapsed"
-                            Background="{StaticResource AccentDimBrush}"
-                            BorderBrush="{StaticResource AccentBrush}"
+                            Background="{DynamicResource AccentDimBrush}"
+                            BorderBrush="{DynamicResource AccentBrush}"
                             BorderThickness="0,1,0,0"
                             Padding="20,9">
-                        <TextBlock x:Name="NoticeText" FontSize="12" Foreground="{StaticResource InkPrimary}" />
+                        <TextBlock x:Name="NoticeText" FontSize="12" Foreground="{DynamicResource InkPrimary}" />
                     </Border>
                 </Grid>
             </Grid>

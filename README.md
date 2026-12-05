@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/remote.png" width="820" alt="Koda remote mapping view" />
+  <img src="docs/images/remote.png" width="405" alt="Koda dark theme" />
+  <img src="docs/images/remote-light.png" width="405" alt="Koda light theme" />
 </p>
 
 ---
@@ -33,8 +34,9 @@ Generic Bluetooth remote utilities carry heavy multi-device abstraction and poor
   - Pure `SmartVoice` buttons (default: **Netflix**) trigger directly on the ETW callback thread with zero UI dispatcher hop: short tap toggles hands-free recording, hold acts as hold-to-talk.
   - All 14 mappable buttons support **Single Click**, **Double Click**, **Long Press**, and **Hold-Repeat**, including custom shortcuts, text snippets, media/system controls, and dictation presets (WeChat Input, Doubao Input, Windows Dictation, or Custom).
   - Hardware-level USB/IP virtual keyboard injection via HIDMaestro (`HIDMaestro.Core.dll`), with automatic Win32 `SendInput` fallback.
-- **Minimalist Native Interface**
-  - Interactive 1:1 sculpted G9N9N hardware canvas with live physical button highlight and subsystem telemetry.
+- **Minimalist Native Interface (Dark & Light Themes)**
+  - Instant one-click **Dark** (Matte Charcoal) and **Light** (Snow & Warm Alabaster) themes with persisted preference.
+  - Interactive 1:1 sculpted G9N9N hardware canvas matching physical proportions and microphone slot placement, with live button highlight and subsystem telemetry.
   - Click-through, non-focus-stealing bottom-center voice HUD pill and system tray residency.
 
 <p align="center">

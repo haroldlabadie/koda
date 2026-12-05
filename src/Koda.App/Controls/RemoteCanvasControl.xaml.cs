@@ -2,10 +2,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Koda.App.Services;
 using Koda.Core.Config;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
-using Color = System.Windows.Media.Color;
 using Brush = System.Windows.Media.Brush;
 using UserControl = System.Windows.Controls.UserControl;
 
@@ -13,18 +13,6 @@ namespace Koda.App.Controls;
 
 public partial class RemoteCanvasControl : UserControl
 {
-    private static readonly SolidColorBrush IdleFill = new(Color.FromRgb(0x21, 0x24, 0x2B));
-    private static readonly SolidColorBrush DpadIdleFill = new(Colors.Transparent);
-    private static readonly SolidColorBrush OkIdleFill = new(Color.FromRgb(0x25, 0x29, 0x32));
-    private static readonly SolidColorBrush IdleBorder = new(Color.FromRgb(0x34, 0x39, 0x44));
-    private static readonly SolidColorBrush SelectedFill = new(Color.FromRgb(0x2F, 0x20, 0x1E));
-    private static readonly SolidColorBrush SelectedBorder = new(Color.FromRgb(0xE5, 0x59, 0x3C));
-    private static readonly SolidColorBrush PressedFill = new(Color.FromRgb(0xE5, 0x59, 0x3C));
-    private static readonly SolidColorBrush SmartVoiceBorder = new(Color.FromRgb(0x9C, 0x45, 0x34));
-    private static readonly SolidColorBrush LedIdle = new(Color.FromRgb(0x3B, 0x40, 0x4C));
-    private static readonly SolidColorBrush LedConnected = new(Color.FromRgb(0x46, 0xB8, 0x7A));
-    private static readonly SolidColorBrush LedRecording = new(Color.FromRgb(0xE5, 0x59, 0x3C));
-
     private readonly Dictionary<G9N9NButton, Border> _buttons;
     private readonly HashSet<G9N9NButton> _pressed = [];
     private readonly HashSet<G9N9NButton> _smartVoiceButtons = [];
@@ -66,8 +54,13 @@ public partial class RemoteCanvasControl : UserControl
             [G9N9NButton.VolumeUp] = BtnVolumeUp,
             [G9N9NButton.VolumeDown] = BtnVolumeDown
         };
-        RefreshVisuals();
+
+        ThemeManager.ThemeChanged += OnThemeChanged;
+        Unloaded += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
+        RefreshAllThemeVisuals();
     }
+
+    private void OnThemeChanged(AppThemeMode _) => Dispatcher.BeginInvoke(RefreshAllThemeVisuals);
 
     public void UpdateFromConfig(KodaConfig config)
     {
@@ -84,10 +77,7 @@ public partial class RemoteCanvasControl : UserControl
     {
         _isConnected = connected;
         _isRecording = recording;
-        MicLed.Fill = recording ? LedRecording : (connected ? LedConnected : LedIdle);
-        RemoteShell.BorderBrush = recording
-            ? SelectedBorder
-            : new SolidColorBrush(Color.FromRgb(0x31, 0x36, 0x40));
+        ApplyHardwareStatusVisuals();
     }
 
     public void SetButtonPressed(G9N9NButton button, bool isDown)
@@ -95,6 +85,19 @@ public partial class RemoteCanvasControl : UserControl
         if (isDown) _pressed.Add(button);
         else _pressed.Remove(button);
         RefreshVisuals();
+    }
+
+    public void RefreshAllThemeVisuals()
+    {
+        ApplyHardwareStatusVisuals();
+        RefreshVisuals();
+    }
+
+    private void ApplyHardwareStatusVisuals()
+    {
+        // Authentic G9N9N mic slot stays subtle/engraved when idle and glows vermilion during active voice capture
+        MicSlotPill.Background = _isRecording ? Res("AccentBrush") : Res("RemoteLedIdle");
+        RemoteShell.BorderBrush = _isRecording ? Res("AccentBrush") : Res("RemoteShellBorder");
     }
 
     private void OnButtonClick(object sender, MouseButtonEventArgs e)
@@ -109,6 +112,16 @@ public partial class RemoteCanvasControl : UserControl
 
     private void RefreshVisuals()
     {
+        Brush idleFill = Res("RemoteKeyFill");
+        Brush okIdleFill = Res("RemoteKeyOkFill");
+        Brush assistantIdleFill = Res("RemoteAssistantFill");
+        Brush assistantIdleBorder = Res("RemoteAssistantBorder");
+        Brush idleBorder = Res("RemoteKeyBorder");
+        Brush selectedFill = Res("RemoteSelectedFill");
+        Brush accent = Res("AccentBrush");
+        Brush smartBorder = Res("RemoteSmartVoiceBorder");
+        Brush transparent = System.Windows.Media.Brushes.Transparent;
+
         foreach (var (btn, el) in _buttons)
         {
             bool isPressed = _pressed.Contains(btn);
@@ -116,34 +129,61 @@ public partial class RemoteCanvasControl : UserControl
             bool isSmartVoice = _smartVoiceButtons.Contains(btn);
             bool isDpadEdge = btn is G9N9NButton.Up or G9N9NButton.Down or G9N9NButton.Left or G9N9NButton.Right;
             bool isVolume = btn is G9N9NButton.VolumeUp or G9N9NButton.VolumeDown;
+            bool isAssistant = btn == G9N9NButton.Assistant;
 
             if (isPressed)
             {
-                el.Background = PressedFill;
-                if (!isVolume) el.BorderBrush = SelectedBorder;
+                el.Background = accent;
+                el.BorderBrush = accent;
+                el.BorderThickness = new Thickness(1.3);
                 continue;
             }
 
             if (isSelected)
             {
-                el.Background = SelectedFill;
-                if (!isVolume)
-                {
-                    el.BorderBrush = SelectedBorder;
-                    el.BorderThickness = new Thickness(1.3);
-                }
+                el.Background = isAssistant ? assistantIdleFill : selectedFill;
+                el.BorderBrush = accent;
+                el.BorderThickness = new Thickness(isVolume ? 1.4 : 1.6);
                 continue;
             }
 
-            el.Background = isDpadEdge || isVolume
-                ? DpadIdleFill
-                : (btn == G9N9NButton.Ok ? OkIdleFill : IdleFill);
+            if (isDpadEdge || isVolume)
+                el.Background = transparent;
+            else if (isAssistant)
+                el.Background = assistantIdleFill;
+            else if (btn == G9N9NButton.Ok)
+                el.Background = okIdleFill;
+            else
+                el.Background = idleFill;
 
-            if (!isVolume)
+            if (isVolume)
             {
-                el.BorderBrush = isSmartVoice ? SmartVoiceBorder : (isDpadEdge ? DpadIdleFill : IdleBorder);
-                el.BorderThickness = new Thickness(isDpadEdge ? 0 : 1);
+                el.BorderBrush = isSmartVoice ? smartBorder : transparent;
+                el.BorderThickness = new Thickness(isSmartVoice ? 1.1 : 0);
+            }
+            else if (isSmartVoice)
+            {
+                el.BorderBrush = smartBorder;
+                el.BorderThickness = new Thickness(1.2);
+            }
+            else if (isDpadEdge)
+            {
+                el.BorderBrush = transparent;
+                el.BorderThickness = new Thickness(0);
+            }
+            else if (isAssistant)
+            {
+                el.BorderBrush = assistantIdleBorder;
+                el.BorderThickness = new Thickness(1);
+            }
+            else
+            {
+                el.BorderBrush = idleBorder;
+                el.BorderThickness = new Thickness(1);
             }
         }
     }
+
+    private Brush Res(string key) =>
+        TryFindResource(key) as Brush ?? System.Windows.Media.Brushes.Transparent;
 }

@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Koda.App.Controls;
 using Koda.App.Services;
 using Koda.App.Windows;
 using Koda.Core.Config;
@@ -15,7 +16,7 @@ using Koda.Core.Interfaces;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
 using Koda.Windows.Integration;
-using Color = System.Windows.Media.Color;
+using Brush = System.Windows.Media.Brush;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using TextBox = System.Windows.Controls.TextBox;
 
@@ -33,17 +34,14 @@ public partial class MainWindow : Window
         public override string ToString() => Label;
     }
 
-    private static readonly SolidColorBrush OkBrush = new(Color.FromRgb(0x46, 0xB8, 0x7A));
-    private static readonly SolidColorBrush WarnBrush = new(Color.FromRgb(0xDD, 0xA0, 0x3E));
-    private static readonly SolidColorBrush ErrBrush = new(Color.FromRgb(0xD9, 0x4C, 0x4C));
-    private static readonly SolidColorBrush AccentBrush = new(Color.FromRgb(0xE5, 0x59, 0x3C));
-    private static readonly SolidColorBrush MutedBrush = new(Color.FromRgb(0x5B, 0x62, 0x6E));
-
     private readonly KodaController _controller;
     private readonly VoiceHudWindow _hud;
     private readonly DispatcherTimer _noticeTimer;
     private bool _suppressUiEvents;
     private bool _forceClose;
+    private bool _mockPreviewMode;
+
+    public event Action? ExitRequested;
 
     public MainWindow(KodaController controller, VoiceHudWindow hud)
     {
@@ -59,6 +57,7 @@ public partial class MainWindow : Window
         BindControllerEvents();
         LoadConfigIntoUi();
         SelectButton(G9N9NButton.Netflix);
+        UpdateThemeUi(ThemeManager.CurrentTheme);
         RefreshStatusUi();
         RefreshLogTail();
     }
@@ -80,16 +79,26 @@ public partial class MainWindow : Window
         UpdateVisibleTab();
     }
 
+    public void SelectButtonForPreview(G9N9NButton button) => SelectButton(button);
+
     public void PopulateMockPreviewState()
     {
-        HeaderBleDot.Fill = OkBrush;
+        _mockPreviewMode = true;
+        ApplyMockPreviewVisuals();
+    }
+
+    private void ApplyMockPreviewVisuals()
+    {
+        HeaderBleDot.Fill = Res("OkBrush");
         HeaderRemoteText.Text = "Chromecast Remote";
         HeaderMetaText.Text = "0x011B · 86%";
-        DotBle.Fill = OkBrush;
-        DotEtw.Fill = OkBrush;
-        DotAudio.Fill = OkBrush;
+        DotBle.Fill = Res("OkBrush");
+        DotEtw.Fill = Res("OkBrush");
+        DotAudio.Fill = Res("OkBrush");
         PhaseBadgeText.Text = "就绪 · 16 kHz";
-        LiveLevelFill.Width = 54;
+        PhaseBadgeText.Foreground = Res("InkSecondary");
+        double trackW = LiveLevelTrack.ActualWidth > 0 ? LiveLevelTrack.ActualWidth : 108;
+        LiveLevelFill.Width = trackW * 0.42;
         RemoteCanvas.SetHardwareStatus(connected: true, recording: false);
         MetricOpenMs.Text = "42 ms";
         MetricCloseMs.Text = "68 ms";
@@ -159,19 +168,81 @@ public partial class MainWindow : Window
 
     private void BindControllerEvents()
     {
-        RemoteCanvas.ButtonSelected += SelectButton;
+        RemoteCanvas.ButtonSelected += OnRemoteCanvasButtonSelected;
+        StateChanged += OnWindowStateChanged;
+        ThemeManager.ThemeChanged += OnThemeChanged;
 
-        _controller.StateChanged += () => Dispatcher.BeginInvoke(RefreshStatusUi);
-        _controller.RemoteButtonActivity += (btn, down) => Dispatcher.BeginInvoke(() => RemoteCanvas.SetButtonPressed(btn, down));
-        _controller.AudioLevelChanged += lvl => Dispatcher.BeginInvoke(() =>
+        _controller.StateChanged += OnControllerStateChanged;
+        _controller.RemoteButtonActivity += OnControllerRemoteButtonActivity;
+        _controller.AudioLevelChanged += OnControllerAudioLevelChanged;
+        _controller.VoicePhaseChanged += OnControllerVoicePhaseChanged;
+        _controller.NoticeRaised += OnControllerNoticeRaised;
+        KodaLog.EntryAdded += OnLogEntryAdded;
+    }
+
+    private void UnbindControllerEvents()
+    {
+        RemoteCanvas.ButtonSelected -= OnRemoteCanvasButtonSelected;
+        StateChanged -= OnWindowStateChanged;
+        ThemeManager.ThemeChanged -= OnThemeChanged;
+
+        _controller.StateChanged -= OnControllerStateChanged;
+        _controller.RemoteButtonActivity -= OnControllerRemoteButtonActivity;
+        _controller.AudioLevelChanged -= OnControllerAudioLevelChanged;
+        _controller.VoicePhaseChanged -= OnControllerVoicePhaseChanged;
+        _controller.NoticeRaised -= OnControllerNoticeRaised;
+        KodaLog.EntryAdded -= OnLogEntryAdded;
+    }
+
+    private void OnControllerStateChanged() => Dispatcher.BeginInvoke(RefreshStatusUi);
+    private void OnControllerRemoteButtonActivity(G9N9NButton btn, bool down) => Dispatcher.BeginInvoke(() => RemoteCanvas.SetButtonPressed(btn, down));
+    private void OnControllerAudioLevelChanged(float lvl) => Dispatcher.BeginInvoke(() =>
+    {
+        double maxW = LiveLevelTrack.ActualWidth > 0 ? LiveLevelTrack.ActualWidth : 108;
+        LiveLevelFill.Width = Math.Clamp(lvl, 0f, 1f) * maxW;
+        if (_hud.IsVisible) _hud.UpdateLevel(lvl);
+    });
+    private void OnControllerVoicePhaseChanged(VoicePhase phase) => Dispatcher.BeginInvoke(() => OnVoicePhaseUpdated(phase));
+    private void OnControllerNoticeRaised(string msg) => Dispatcher.BeginInvoke(() => ShowNotice(msg));
+    private void OnLogEntryAdded(LogEntry _) => Dispatcher.BeginInvoke(RefreshLogTail);
+
+    private void OnWindowStateChanged(object? sender, EventArgs e)
+    {
+        // Compensate for Windows invisible resize border when WindowStyle=None is maximized
+        if (WindowState == WindowState.Maximized)
         {
-            double maxW = 148;
-            LiveLevelFill.Width = Math.Clamp(lvl, 0f, 1f) * maxW;
-            if (_hud.IsVisible) _hud.UpdateLevel(lvl);
+            RootFrame.Margin = new Thickness(7);
+            RootFrame.BorderThickness = new Thickness(0);
+        }
+        else
+        {
+            RootFrame.Margin = new Thickness(0);
+            RootFrame.BorderThickness = new Thickness(1);
+        }
+    }
+
+    private void OnThemeChanged(AppThemeMode mode)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            UpdateThemeUi(mode);
+            if (_mockPreviewMode) ApplyMockPreviewVisuals();
+            else RefreshStatusUi();
         });
-        _controller.VoicePhaseChanged += phase => Dispatcher.BeginInvoke(() => OnVoicePhaseUpdated(phase));
-        _controller.NoticeRaised += msg => Dispatcher.BeginInvoke(() => ShowNotice(msg));
-        KodaLog.EntryAdded += _ => Dispatcher.BeginInvoke(RefreshLogTail);
+    }
+
+    private void UpdateThemeUi(AppThemeMode mode)
+    {
+        bool isLight = mode == AppThemeMode.Light;
+        IconSun.Visibility = isLight ? Visibility.Collapsed : Visibility.Visible;
+        IconMoon.Visibility = isLight ? Visibility.Visible : Visibility.Collapsed;
+        BtnThemeToggle.ToolTip = isLight ? "切换为深色主题" : "切换为浅色主题";
+
+        bool prev = _suppressUiEvents;
+        _suppressUiEvents = true;
+        RadioThemeDark.IsChecked = !isLight;
+        RadioThemeLight.IsChecked = isLight;
+        _suppressUiEvents = prev;
     }
 
     private void LoadConfigIntoUi()
@@ -181,6 +252,7 @@ public partial class MainWindow : Window
         {
             var cfg = _controller.Config;
             ToggleMapping.IsChecked = cfg.CustomMappingEnabled;
+            ApplyMappingEditorState(cfg.CustomMappingEnabled);
             SelectChoice(ComboNativeVoiceMode, cfg.Voice.NativeVoiceMode);
             SelectChoice(ComboEngine, cfg.Voice.Engine);
             SelectChoice(ComboTriggerStyle, cfg.Voice.TriggerStyle);
@@ -194,12 +266,23 @@ public partial class MainWindow : Window
             ToggleVoiceHud.IsChecked = cfg.ShowVoiceHud;
             ToggleStartup.IsChecked = StartupRegistry.IsEnabled();
             ToggleTrayClose.IsChecked = cfg.MinimizeToTrayOnClose;
+            UpdateCloseButtonTooltip(cfg.MinimizeToTrayOnClose);
             RemoteCanvas.UpdateFromConfig(cfg);
         }
         finally
         {
             _suppressUiEvents = false;
         }
+    }
+
+    private void OnRemoteCanvasButtonSelected(G9N9NButton button)
+    {
+        if (TabRemote.IsChecked != true)
+        {
+            TabRemote.IsChecked = true;
+            UpdateVisibleTab();
+        }
+        SelectButton(button);
     }
 
     private void SelectButton(G9N9NButton button)
@@ -224,7 +307,7 @@ public partial class MainWindow : Window
 
             var binding = _controller.Config.GetOrCreateBinding(button);
             FastPathChip.Visibility = binding.IsPureSmartVoice ? Visibility.Visible : Visibility.Collapsed;
-            SelectedBtnSub.Text = $"单击：{ActionCatalog.Summarize(binding.SingleClick)}   ·   长按：{ActionCatalog.Summarize(binding.LongPress)}";
+            SelectedBtnSub.Text = FormatBindingSummary(binding);
 
             SelectActionCombo(ComboSingle, ParamSingle, binding.SingleClick);
             SelectActionCombo(ComboDouble, ParamDouble, binding.DoubleClick);
@@ -234,6 +317,15 @@ public partial class MainWindow : Window
         {
             _suppressUiEvents = false;
         }
+    }
+
+    private static string FormatBindingSummary(ButtonBinding binding)
+    {
+        var parts = new List<string> { $"单击：{ActionCatalog.Summarize(binding.SingleClick)}" };
+        if (binding.DoubleClick.Kind != ActionKind.None)
+            parts.Add($"双击：{ActionCatalog.Summarize(binding.DoubleClick)}");
+        parts.Add($"长按：{ActionCatalog.Summarize(binding.LongPress)}");
+        return string.Join("   ·   ", parts);
     }
 
     private static void SelectActionCombo(System.Windows.Controls.ComboBox combo, TextBox paramBox, ActionSpec spec)
@@ -253,24 +345,28 @@ public partial class MainWindow : Window
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Shortcut ?? string.Empty;
                 box.Tag = "shortcut";
-                box.ToolTip = "点击此处后直接按下组合键，例如 Ctrl+Shift+K";
+                TextBoxAssist.SetPlaceholder(box, "点击后按下组合键，如 Ctrl+Shift+K（Backspace 清空）");
+                box.ToolTip = "点击此处后直接按下组合键，例如 Ctrl+Shift+K（按 Backspace 清空）";
                 break;
             case ActionKind.TextSnippet:
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Text ?? string.Empty;
                 box.Tag = "text";
+                TextBoxAssist.SetPlaceholder(box, "输入按下后要自动键入的文本…");
                 box.ToolTip = "输入要自动键入的文本内容";
                 break;
             case ActionKind.OpenUrl:
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Url ?? string.Empty;
                 box.Tag = "url";
+                TextBoxAssist.SetPlaceholder(box, "输入 https:// 开头的网址…");
                 box.ToolTip = "输入 https:// 开头的网址";
                 break;
             default:
                 box.Visibility = Visibility.Collapsed;
                 box.Text = string.Empty;
                 box.Tag = null;
+                TextBoxAssist.SetPlaceholder(box, string.Empty);
                 break;
         }
     }
@@ -315,7 +411,7 @@ public partial class MainWindow : Window
         }
 
         FastPathChip.Visibility = updated.IsPureSmartVoice ? Visibility.Visible : Visibility.Collapsed;
-        SelectedBtnSub.Text = $"单击：{ActionCatalog.Summarize(updated.SingleClick)}   ·   长按：{ActionCatalog.Summarize(updated.LongPress)}";
+        SelectedBtnSub.Text = FormatBindingSummary(updated);
         RemoteCanvas.UpdateFromConfig(_controller.Config);
     }
 
@@ -328,21 +424,48 @@ public partial class MainWindow : Window
         return spec;
     }
 
+    private void OnShortcutBoxGotFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender == BoxDictationShortcut || (sender is TextBox tb && Equals(tb.Tag, "shortcut")))
+            _controller.IsMappingPausedForCapture = true;
+    }
+
+    private void OnShortcutBoxLostFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        _controller.IsMappingPausedForCapture = false;
+    }
+
     private void OnShortcutBoxPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (sender is not TextBox box || !Equals(box.Tag, "shortcut")) return;
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.Back or Key.Delete)
+        {
+            box.Text = string.Empty;
+            e.Handled = true;
+            return;
+        }
         if (TryCaptureShortcut(e, out string chord))
         {
             box.Text = chord;
+            box.CaretIndex = chord.Length;
             e.Handled = true;
         }
     }
 
     private void OnDictationShortcutKeyDown(object sender, KeyEventArgs e)
     {
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.Back or Key.Delete)
+        {
+            BoxDictationShortcut.Text = string.Empty;
+            e.Handled = true;
+            return;
+        }
         if (TryCaptureShortcut(e, out string chord))
         {
             BoxDictationShortcut.Text = chord;
+            BoxDictationShortcut.CaretIndex = chord.Length;
             e.Handled = true;
         }
     }
@@ -361,10 +484,15 @@ public partial class MainWindow : Window
     {
         formatted = string.Empty;
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key is Key.Back or Key.Tab) return false;
+        if (key is Key.Back or Key.Delete or Key.Tab) return false;
+
+        var mods = Keyboard.Modifiers;
+        if (key is Key.LeftCtrl or Key.RightCtrl) mods |= ModifierKeys.Control;
+        if (key is Key.LeftShift or Key.RightShift) mods |= ModifierKeys.Shift;
+        if (key is Key.LeftAlt or Key.RightAlt) mods |= ModifierKeys.Alt;
+        if (key is Key.LWin or Key.RWin) mods |= ModifierKeys.Windows;
 
         var parts = new List<string>();
-        var mods = Keyboard.Modifiers;
         if (mods.HasFlag(ModifierKeys.Control)) parts.Add("Ctrl");
         if (mods.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
         if (mods.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
@@ -396,6 +524,25 @@ public partial class MainWindow : Window
         _ => key.ToString()
     };
 
+    private void OnThemeToggleClick(object sender, RoutedEventArgs e)
+    {
+        var next = ThemeManager.CurrentTheme == AppThemeMode.Dark ? AppThemeMode.Light : AppThemeMode.Dark;
+        ApplyAndPersistTheme(next);
+    }
+
+    private void OnThemeRadioChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        var next = RadioThemeLight.IsChecked == true ? AppThemeMode.Light : AppThemeMode.Dark;
+        ApplyAndPersistTheme(next);
+    }
+
+    private void ApplyAndPersistTheme(AppThemeMode mode)
+    {
+        _controller.ConfigStore.Update(c => c.Theme = mode);
+        ThemeManager.Apply(mode);
+    }
+
     private void OnNativeVoiceModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressUiEvents) return;
@@ -406,7 +553,15 @@ public partial class MainWindow : Window
     private void OnMappingToggleChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        _controller.ConfigStore.Update(c => c.CustomMappingEnabled = ToggleMapping.IsChecked == true);
+        bool enabled = ToggleMapping.IsChecked == true;
+        _controller.ConfigStore.Update(c => c.CustomMappingEnabled = enabled);
+        ApplyMappingEditorState(enabled);
+    }
+
+    private void ApplyMappingEditorState(bool enabled)
+    {
+        if (PanelButtonEditor == null) return;
+        PanelButtonEditor.Opacity = enabled ? 1.0 : 0.52;
     }
 
     private void OnResetBindingsClick(object sender, RoutedEventArgs e)
@@ -491,9 +646,21 @@ public partial class MainWindow : Window
     {
         if (_suppressUiEvents) return;
         if (sender == ToggleStartup)
+        {
             _controller.ApplyStartupSetting(ToggleStartup.IsChecked == true);
+        }
         else if (sender == ToggleTrayClose)
-            _controller.ConfigStore.Update(c => c.MinimizeToTrayOnClose = ToggleTrayClose.IsChecked == true);
+        {
+            bool minimizeToTray = ToggleTrayClose.IsChecked == true;
+            _controller.ConfigStore.Update(c => c.MinimizeToTrayOnClose = minimizeToTray);
+            UpdateCloseButtonTooltip(minimizeToTray);
+        }
+    }
+
+    private void UpdateCloseButtonTooltip(bool minimizeToTray)
+    {
+        if (BtnClose != null)
+            BtnClose.ToolTip = minimizeToTray ? "隐藏到托盘" : "退出 Koda";
     }
 
     private void OnTabChanged(object sender, RoutedEventArgs e)
@@ -515,14 +682,8 @@ public partial class MainWindow : Window
         bool recording = phase is VoicePhase.Opening or VoicePhase.Streaming;
         RemoteCanvas.SetHardwareStatus(_controller.Link.IsReady, recording);
 
-        PhaseBadgeText.Text = phase switch
-        {
-            VoicePhase.Opening => "正在开麦…",
-            VoicePhase.Streaming => "正在录音",
-            VoicePhase.Draining => "收尾中…",
-            _ => _controller.Link.IsReady ? "就绪 · 16 kHz" : "等待遥控器"
-        };
-        PhaseBadgeText.Foreground = recording ? AccentBrush : new SolidColorBrush(Color.FromRgb(0x8D, 0x95, 0xA2));
+        PhaseBadgeText.Text = FormatPhaseLabel(phase, _controller.Link.IsReady);
+        PhaseBadgeText.Foreground = recording ? Res("AccentBrush") : Res("InkSecondary");
 
         if (phase == VoicePhase.Streaming && _controller.Config.ShowVoiceHud)
             _hud.ShowListening("聆听中");
@@ -533,12 +694,20 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string FormatPhaseLabel(VoicePhase phase, bool isReady) => phase switch
+    {
+        VoicePhase.Opening => "正在开麦…",
+        VoicePhase.Streaming => "正在录音",
+        VoicePhase.Draining => "收尾中…",
+        _ => isReady ? "就绪 · 16 kHz" : "等待遥控器"
+    };
+
     private void RefreshStatusUi()
     {
         bool connected = _controller.Link.IsReady;
         bool recording = _controller.Link.Phase is VoicePhase.Opening or VoicePhase.Streaming;
 
-        HeaderBleDot.Fill = recording ? AccentBrush : (connected ? OkBrush : MutedBrush);
+        HeaderBleDot.Fill = recording ? Res("AccentBrush") : (connected ? Res("OkBrush") : Res("InkMuted"));
         HeaderRemoteText.Text = connected
             ? _controller.Link.ConnectedName
             : (_controller.Config.Remote?.Name ?? "未连接 G9N9N");
@@ -548,9 +717,12 @@ public partial class MainWindow : Window
         if (_controller.Link.BatteryPercent >= 0) metaParts.Add($"{_controller.Link.BatteryPercent}%");
         HeaderMetaText.Text = string.Join(" · ", metaParts);
 
-        DotBle.Fill = connected ? OkBrush : MutedBrush;
-        DotEtw.Fill = _controller.IsEtwBound ? OkBrush : (_controller.IsEtwRunning ? WarnBrush : MutedBrush);
-        DotAudio.Fill = _controller.AudioHealth == AudioHealthState.Ready ? OkBrush : ErrBrush;
+        PhaseBadgeText.Text = FormatPhaseLabel(_controller.Link.Phase, connected);
+        PhaseBadgeText.Foreground = recording ? Res("AccentBrush") : Res("InkSecondary");
+
+        DotBle.Fill = connected ? Res("OkBrush") : Res("InkMuted");
+        DotEtw.Fill = _controller.IsEtwBound ? Res("OkBrush") : (_controller.IsEtwRunning ? Res("WarnBrush") : Res("InkMuted"));
+        DotAudio.Fill = _controller.AudioHealth == AudioHealthState.Ready ? Res("OkBrush") : Res("ErrBrush");
 
         RemoteCanvas.SetHardwareStatus(connected, recording);
 
@@ -627,8 +799,14 @@ public partial class MainWindow : Window
 
     private void OnCloseClick(object sender, RoutedEventArgs e)
     {
-        if (_controller.Config.MinimizeToTrayOnClose) Hide();
-        else ForceExit();
+        if (_controller.Config.MinimizeToTrayOnClose)
+        {
+            Hide();
+        }
+        else
+        {
+            RequestFullExit();
+        }
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -641,6 +819,31 @@ public partial class MainWindow : Window
         }
         base.OnClosing(e);
     }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        UnbindControllerEvents();
+        base.OnClosed(e);
+        if (!_forceClose)
+        {
+            ExitRequested?.Invoke();
+        }
+    }
+
+    private void RequestFullExit()
+    {
+        if (ExitRequested != null)
+        {
+            ExitRequested.Invoke();
+        }
+        else
+        {
+            ForceExit();
+        }
+    }
+
+    private Brush Res(string key) =>
+        TryFindResource(key) as Brush ?? System.Windows.Media.Brushes.Transparent;
 
     private static void SelectChoice<T>(System.Windows.Controls.ComboBox combo, T value)
     {

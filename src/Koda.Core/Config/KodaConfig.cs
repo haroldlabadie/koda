@@ -6,6 +6,12 @@ using Koda.Core.Protocol;
 
 namespace Koda.Core.Config;
 
+public enum AppThemeMode
+{
+    Dark,
+    Light
+}
+
 public enum DictationEngine
 {
     WeChatInput,
@@ -55,6 +61,7 @@ public sealed class RemoteRecord
 public sealed class KodaConfig
 {
     public int SchemaVersion { get; set; } = 1;
+    public AppThemeMode Theme { get; set; } = AppThemeMode.Dark;
     public bool CustomMappingEnabled { get; set; } = true;
     public bool LaunchAtStartup { get; set; }
     public bool MinimizeToTrayOnClose { get; set; } = true;

@@ -142,8 +142,10 @@ public sealed class MappingAndConfigTests
         try
         {
             var store = new ConfigStore(path);
+            Assert.Equal(AppThemeMode.Dark, store.Current.Theme);
             store.Update(cfg =>
             {
+                cfg.Theme = AppThemeMode.Light;
                 cfg.Voice.Engine = DictationEngine.DoubaoInput;
                 cfg.Voice.Shortcut = "Alt+Space";
                 cfg.Voice.GainDb = 12.5;
@@ -156,6 +158,7 @@ public sealed class MappingAndConfigTests
             });
 
             var reloaded = new ConfigStore(path);
+            Assert.Equal(AppThemeMode.Light, reloaded.Current.Theme);
             Assert.Equal(DictationEngine.DoubaoInput, reloaded.Current.Voice.Engine);
             Assert.Equal("Alt+Space", reloaded.Current.Voice.Shortcut);
             Assert.Equal(12.5, reloaded.Current.Voice.GainDb);

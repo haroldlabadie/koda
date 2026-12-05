@@ -1,10 +1,15 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Koda.App.Services;
 using Koda.App.Windows;
+using Koda.Core.Config;
 using Koda.Core.Diagnostics;
+using Koda.Core.Mapping;
 using Koda.Core.Protocol;
 using Application = System.Windows.Application;
 
@@ -22,17 +27,26 @@ public partial class App : Application
     private TrayIconManager? _tray;
     private VoiceHudWindow? _hud;
     private MainWindow? _mainWindow;
+    private bool _exiting;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        // Headless visual preview capture mode: renders all views cleanly without touching BLE/ETW
+        // Headless visual preview capture mode: renders Dark & Light views cleanly without touching BLE/ETW
         int previewIdx = Array.IndexOf(e.Args, "--render-preview");
         if (previewIdx >= 0 && previewIdx + 1 < e.Args.Length)
         {
             RunPreviewCapture(e.Args[previewIdx + 1]);
             Shutdown(0);
+            return;
+        }
+
+        // Automated live WPF UI self-test mode (exercises real controls, theme switching, popups, lifecycle)
+        if (e.Args.Contains("--self-test-ui", StringComparer.OrdinalIgnoreCase))
+        {
+            int code = RunUiSelfTest();
+            Shutdown(code);
             return;
         }
 
@@ -57,8 +71,11 @@ public partial class App : Application
         StartShowWindowListener(_ipcCts.Token);
 
         _controller = KodaController.CreateLive(Dispatcher);
+        ThemeManager.Apply(_controller.Config.Theme);
+
         _hud = new VoiceHudWindow();
         _mainWindow = new MainWindow(_controller, _hud);
+        _mainWindow.ExitRequested += ExitApplication;
         MainWindow = _mainWindow;
 
         _tray = new TrayIconManager();
@@ -86,12 +103,14 @@ public partial class App : Application
     {
         Directory.CreateDirectory(outputDir);
         string tempCfg = Path.Combine(outputDir, "_preview_cfg.json");
-        var store = new Koda.Core.Config.ConfigStore(tempCfg);
+        var store = new ConfigStore(tempCfg);
         var sink = new NullAudioSink();
         var link = new NullG9N9NLink();
         var etw = new Koda.Windows.Input.G9N9NEtwReceiver();
         var injector = new NullKeyInjector();
         using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
+
+        ThemeManager.Apply(AppThemeMode.Dark);
         var hud = new VoiceHudWindow();
         var win = new MainWindow(ctrl, hud)
         {
@@ -100,9 +119,11 @@ public partial class App : Application
             ShowInTaskbar = false,
             ShowActivated = false
         };
-        win.PopulateMockPreviewState();
         win.Show();
+        win.PopulateMockPreviewState();
+        FlushDispatcher();
 
+        // Dark Theme captures
         RenderWindowToPng(win, "remote", Path.Combine(outputDir, "remote.png"));
         RenderWindowToPng(win, "voice", Path.Combine(outputDir, "voice.png"));
         RenderWindowToPng(win, "diag", Path.Combine(outputDir, "diag.png"));
@@ -111,17 +132,196 @@ public partial class App : Application
         hud.Top = -20000;
         hud.Show();
         hud.UpdateLevel(0.68f);
+        FlushDispatcher();
         hud.UpdateLayout();
         RenderVisualToPng(hud, Path.Combine(outputDir, "hud.png"));
+
+        // Switch live to Light Theme and capture every view
+        ThemeManager.Apply(AppThemeMode.Light);
+        FlushDispatcher();
+        win.PopulateMockPreviewState();
+        FlushDispatcher();
+
+        RenderWindowToPng(win, "remote", Path.Combine(outputDir, "remote-light.png"));
+        RenderWindowToPng(win, "voice", Path.Combine(outputDir, "voice-light.png"));
+        RenderWindowToPng(win, "diag", Path.Combine(outputDir, "diag-light.png"));
+
+        hud.UpdateLevel(0.68f);
+        FlushDispatcher();
+        hud.UpdateLayout();
+        RenderVisualToPng(hud, Path.Combine(outputDir, "hud-light.png"));
 
         hud.Close();
         win.ForceExit();
         try { File.Delete(tempCfg); } catch { }
     }
 
+    private int RunUiSelfTest()
+    {
+        string tempCfg = Path.Combine(Path.GetTempPath(), $"koda_ui_selftest_{Guid.NewGuid():N}.json");
+        var failures = new List<string>();
+        void Assert(bool cond, string msg) { if (!cond) failures.Add(msg); }
+
+        try
+        {
+            var store = new ConfigStore(tempCfg);
+            var sink = new NullAudioSink();
+            var link = new NullG9N9NLink();
+            var etw = new Koda.Windows.Input.G9N9NEtwReceiver();
+            var injector = new NullKeyInjector();
+            using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
+
+            ThemeManager.Apply(AppThemeMode.Dark);
+            var hud = new VoiceHudWindow();
+            var win = new MainWindow(ctrl, hud)
+            {
+                Left = -20000,
+                Top = -20000,
+                ShowInTaskbar = false,
+                ShowActivated = false
+            };
+
+            bool exitRaised = false;
+            win.ExitRequested += () => exitRaised = true;
+            win.Show();
+            FlushDispatcher();
+
+            // 1. Verify initial Remote tab state & Netflix selection
+            Assert(win.SelectedBtnTitle.Text == "Netflix", $"Expected Netflix selected, got {win.SelectedBtnTitle.Text}");
+            Assert(win.FastPathChip.Visibility == Visibility.Visible, "Expected ETW FastPath chip visible on Netflix");
+            Assert(win.PhaseBadgeText.Text == "就绪 · 16 kHz", $"PhaseBadgeText should sync from Link.IsReady, got '{win.PhaseBadgeText.Text}'");
+
+            // 2. Verify clicking remote button while on Voice/Diag tab switches back to Remote tab
+            win.TabVoice.IsChecked = true;
+            FlushDispatcher();
+            Assert(win.ViewVoice.Visibility == Visibility.Visible, "ViewVoice should be visible");
+
+            win.RemoteCanvas.BtnYouTube.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonDownEvent
+            });
+            FlushDispatcher();
+            Assert(win.TabRemote.IsChecked == true && win.ViewRemote.Visibility == Visibility.Visible,
+                "Clicking a remote button from Voice tab must switch back to Remote tab");
+            Assert(win.SelectedBtnTitle.Text == "YouTube", $"Expected YouTube selected, got {win.SelectedBtnTitle.Text}");
+            Assert(win.SelectedBtnSub.Text.Contains("双击"), $"Expected double-click summary on YouTube, got '{win.SelectedBtnSub.Text}'");
+
+            // 3. Verify clicking every single G9N9N button (including Assistant, VolumeUp, VolumeDown, Power, Input, D-pad)
+            foreach (G9N9NButton btn in Enum.GetValues<G9N9NButton>())
+            {
+                win.SelectButtonForPreview(btn);
+                FlushDispatcher();
+                Assert(win.SelectedBtnTitle.Text == G9N9NProtocol.DisplayName(btn), $"Button {btn} title mismatch");
+                if (btn == G9N9NButton.Assistant)
+                {
+                    Assert(win.PanelAssistantInfo.Visibility == Visibility.Visible, "Assistant panel should be visible");
+                    Assert(win.PanelButtonEditor.Visibility == Visibility.Collapsed, "Editor panel should hide for Assistant");
+                }
+                else
+                {
+                    Assert(win.PanelButtonEditor.Visibility == Visibility.Visible, $"Editor panel should be visible for {btn}");
+                }
+            }
+
+            // 4. Verify ComboBox opens, selects CustomShortcut -> ParamSingle appears, and closes cleanly
+            win.SelectButtonForPreview(G9N9NButton.Back);
+            FlushDispatcher();
+            win.ComboSingle.IsDropDownOpen = true;
+            FlushDispatcher();
+            Assert(win.ComboSingle.IsDropDownOpen, "ComboSingle dropdown should open");
+            var customItem = win.ComboSingle.Items.Cast<object>().First(i => i.ToString()!.Contains("自定义快捷键"));
+            win.ComboSingle.SelectedItem = customItem;
+            win.ComboSingle.IsDropDownOpen = false;
+            FlushDispatcher();
+            Assert(!win.ComboSingle.IsDropDownOpen, "ComboSingle dropdown should close");
+            Assert(win.ParamSingle.Visibility == Visibility.Visible, "ParamSingle must show for CustomShortcut");
+
+            // 5. Verify Theme toggling (Dark -> Light -> Dark) updates ResourceDictionary and persists config
+            win.BtnThemeToggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            FlushDispatcher();
+            Assert(ThemeManager.CurrentTheme == AppThemeMode.Light, "Theme should switch to Light");
+            Assert(ctrl.Config.Theme == AppThemeMode.Light, "Light theme should persist to config");
+            Assert(win.IconMoon.Visibility == Visibility.Visible && win.IconSun.Visibility == Visibility.Collapsed, "Moon icon should show in Light theme");
+            Assert(win.RadioThemeLight.IsChecked == true, "Diag light radio should sync");
+
+            var lightBg = (win.TryFindResource("BgCanvas") as SolidColorBrush)?.Color;
+            Assert(lightBg == System.Windows.Media.Color.FromRgb(0xF5, 0xF5, 0xF2), $"Light BgCanvas mismatch: {lightBg}");
+
+            win.RadioThemeDark.IsChecked = true;
+            FlushDispatcher();
+            Assert(ThemeManager.CurrentTheme == AppThemeMode.Dark, "Theme should switch back to Dark via radio");
+            Assert(ctrl.Config.Theme == AppThemeMode.Dark, "Dark theme should persist to config");
+
+            // 6. Verify Mapping toggle visual feedback & persistence
+            win.ToggleMapping.IsChecked = false;
+            FlushDispatcher();
+            Assert(!ctrl.Config.CustomMappingEnabled, "CustomMappingEnabled should persist false");
+            Assert(win.PanelButtonEditor.Opacity < 0.8, "Editor card should dim when mapping disabled");
+            win.ToggleMapping.IsChecked = true;
+            FlushDispatcher();
+
+            // 7. Verify Sliders & Voice tab settings
+            win.TabVoice.IsChecked = true;
+            FlushDispatcher();
+            win.SliderGain.Value = 16;
+            win.SliderHoldMs.Value = 700;
+            FlushDispatcher();
+            Assert(win.LabelGainValue.Text == "+16 dB" && Math.Abs(ctrl.Config.Voice.GainDb - 16) < 0.01, "Gain slider failed");
+            Assert(win.LabelHoldValue.Text == "700 ms" && ctrl.Config.Voice.HoldThresholdMs == 700, "Hold slider failed");
+
+            // 8. Verify Close behavior when MinimizeToTrayOnClose = true (hides, doesn't exit, can re-show)
+            ctrl.ConfigStore.Update(c => c.MinimizeToTrayOnClose = true);
+            win.BtnClose.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            FlushDispatcher();
+            Assert(!win.IsVisible && !exitRaised, "Close with MinimizeToTrayOnClose=true should hide without exiting");
+            win.Show();
+            FlushDispatcher();
+            Assert(win.IsVisible, "Window should cleanly re-show after hide");
+
+            // 9. Verify Close behavior when MinimizeToTrayOnClose = false (triggers ExitRequested cleanly)
+            win.TabDiag.IsChecked = true;
+            FlushDispatcher();
+            win.ToggleTrayClose.IsChecked = false;
+            FlushDispatcher();
+            Assert(!ctrl.Config.MinimizeToTrayOnClose, "ToggleTrayClose=false should persist");
+            win.BtnClose.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            FlushDispatcher();
+            Assert(exitRaised, "Close with MinimizeToTrayOnClose=false must raise ExitRequested (no zombie process)");
+
+            hud.Close();
+            win.ForceExit();
+        }
+        catch (Exception ex)
+        {
+            failures.Add($"Unhandled exception: {ex}");
+        }
+        finally
+        {
+            try { File.Delete(tempCfg); } catch { }
+        }
+
+        if (failures.Count > 0)
+        {
+            Console.Error.WriteLine("UI SELF-TEST FAILED:");
+            foreach (var f in failures) Console.Error.WriteLine("  - " + f);
+            File.WriteAllLines(Path.Combine(Path.GetTempPath(), "koda_ui_selftest_result.txt"), failures);
+            return 1;
+        }
+
+        File.WriteAllText(Path.Combine(Path.GetTempPath(), "koda_ui_selftest_result.txt"), "PASS");
+        return 0;
+    }
+
+    private static void FlushDispatcher()
+    {
+        Application.Current.Dispatcher.Invoke(static () => { }, DispatcherPriority.Render);
+        Application.Current.Dispatcher.Invoke(static () => { }, DispatcherPriority.Background);
+    }
+
     private static void RenderWindowToPng(MainWindow win, string tab, string filePath)
     {
         win.SwitchTabForPreview(tab);
+        FlushDispatcher();
         win.UpdateLayout();
         RenderVisualToPng(win, filePath);
     }
@@ -162,6 +362,8 @@ public partial class App : Application
 
     private void ExitApplication()
     {
+        if (_exiting) return;
+        _exiting = true;
         _hud?.Close();
         _mainWindow?.ForceExit();
         Shutdown(0);

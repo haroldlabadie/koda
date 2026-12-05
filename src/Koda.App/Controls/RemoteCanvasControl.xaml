@@ -3,24 +3,25 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Width="248" Height="500">
     <Grid>
-        <!-- Subtle studio plinth shadow -->
-        <Border Width="146" Height="452"
+        <!-- Subtle studio plinth shadow (true 1:3.04 G9N9N ratio -> 150 x 456) -->
+        <Border Width="148" Height="452"
                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                CornerRadius="73"
-                Background="#090A0C"
-                Margin="0,12,0,0">
+                CornerRadius="74"
+                Background="{DynamicResource RemoteShadow}"
+                Opacity="0.6"
+                Margin="0,10,0,0">
             <Border.Effect>
-                <BlurEffect Radius="26" />
+                <BlurEffect Radius="24" />
             </Border.Effect>
         </Border>
 
-        <!-- Side Volume Rocker (Right edge of physical G9N9N body) -->
-        <Border Width="14" Height="82"
+        <!-- Side Volume Rocker (matches real G9N9N upper-right edge beside lower D-pad and Row 1) -->
+        <Border Width="12" Height="68"
                 HorizontalAlignment="Center" VerticalAlignment="Top"
-                Margin="158,126,0,0"
+                Margin="158,92,0,0"
                 CornerRadius="0,5,5,0"
-                Background="#23262D"
-                BorderBrush="#353A45"
+                Background="{DynamicResource RemoteRockerBg}"
+                BorderBrush="{DynamicResource RemoteRockerBorder}"
                 BorderThickness="0,1,1,1">
             <Grid>
                 <Grid.RowDefinitions>
@@ -28,145 +29,179 @@
                     <RowDefinition Height="1" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <Border x:Name="BtnVolumeUp" Grid.Row="0" Background="Transparent" CornerRadius="0,4,0,0" Cursor="Hand"
+                <Border x:Name="BtnVolumeUp" Grid.Row="0" Background="Transparent" BorderBrush="Transparent" BorderThickness="0" CornerRadius="0,4,0,0" Cursor="Hand"
                         MouseLeftButtonDown="OnButtonClick" Tag="VolumeUp" ToolTip="音量 +">
-                    <TextBlock Text="+" FontSize="10" Foreground="#8D95A2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <TextBlock Text="+" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource RemoteKeyGlyph}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
-                <Border Grid.Row="1" Background="#16181C" />
-                <Border x:Name="BtnVolumeDown" Grid.Row="2" Background="Transparent" CornerRadius="0,0,4,0" Cursor="Hand"
+                <Border Grid.Row="1" Background="{DynamicResource RemoteRockerSplit}" />
+                <Border x:Name="BtnVolumeDown" Grid.Row="2" Background="Transparent" BorderBrush="Transparent" BorderThickness="0" CornerRadius="0,0,4,0" Cursor="Hand"
                         MouseLeftButtonDown="OnButtonClick" Tag="VolumeDown" ToolTip="音量 −">
-                    <TextBlock Text="−" FontSize="10" Foreground="#8D95A2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <TextBlock Text="−" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource RemoteKeyGlyph}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
             </Grid>
         </Border>
 
-        <!-- G9N9N Sculpted Matte Body -->
+        <!-- G9N9N Sculpted Pebble Body: 150 x 456 (matches 38mm x 122mm real silhouette) -->
         <Border x:Name="RemoteShell"
-                Width="148" Height="454"
+                Width="150" Height="456"
                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                CornerRadius="74"
+                CornerRadius="75"
                 BorderThickness="1.2"
-                BorderBrush="#313640">
-            <Border.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#22252C" Offset="0" />
-                    <GradientStop Color="#191C21" Offset="0.55" />
-                    <GradientStop Color="#14161A" Offset="1" />
-                </LinearGradientBrush>
-            </Border.Background>
+                BorderBrush="{DynamicResource RemoteShellBorder}"
+                Background="{DynamicResource RemoteShellBg}">
 
-            <Canvas Width="146" Height="452">
-                <!-- Microphone pinhole + status LED -->
-                <Ellipse x:Name="MicLed" Width="6" Height="6" Canvas.Left="70" Canvas.Top="24" Fill="#3B404C" />
-                <Ellipse Width="2.5" Height="2.5" Canvas.Left="71.75" Canvas.Top="36" Fill="#0D0E10" />
+            <Canvas Width="148" Height="454">
+                <!-- Full-width recessed circular D-pad flush to the top arch (no stray circle above!) -->
+                <Ellipse Width="130" Height="130" Canvas.Left="9" Canvas.Top="10"
+                         Fill="{DynamicResource RemoteDishBg}"
+                         Stroke="{DynamicResource RemoteDishStroke}"
+                         StrokeThickness="1.2" />
 
-                <!-- D-Pad Outer Ring -->
-                <Ellipse Width="106" Height="106" Canvas.Left="20" Canvas.Top="50"
-                         Fill="#1D2026" Stroke="#333843" StrokeThickness="1.2" />
-
-                <!-- D-Pad Up / Down / Left / Right hit zones -->
-                <Border x:Name="BtnUp" Width="46" Height="26" Canvas.Left="50" Canvas.Top="52"
-                        CornerRadius="12" Background="Transparent" Cursor="Hand"
+                <!-- D-Pad Up / Down / Left / Right hit zones (clean minimalist tactile ticks) -->
+                <Border x:Name="BtnUp" Width="54" Height="30" Canvas.Left="47" Canvas.Top="14"
+                        CornerRadius="15" Background="Transparent" Cursor="Hand"
                         MouseLeftButtonDown="OnButtonClick" Tag="Up" ToolTip="方向上">
-                    <Path Data="M 0 5 L 5 0 L 10 5" Stroke="#7F8796" StrokeThickness="1.4"
+                    <Path Data="M 0 4.5 L 4.5 0 L 9 4.5" Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.4"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
-                <Border x:Name="BtnDown" Width="46" Height="26" Canvas.Left="50" Canvas.Top="128"
-                        CornerRadius="12" Background="Transparent" Cursor="Hand"
+                <Border x:Name="BtnDown" Width="54" Height="30" Canvas.Left="47" Canvas.Top="106"
+                        CornerRadius="15" Background="Transparent" Cursor="Hand"
                         MouseLeftButtonDown="OnButtonClick" Tag="Down" ToolTip="方向下">
-                    <Path Data="M 0 0 L 5 5 L 10 0" Stroke="#7F8796" StrokeThickness="1.4"
+                    <Path Data="M 0 0 L 4.5 4.5 L 9 0" Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.4"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
-                <Border x:Name="BtnLeft" Width="26" Height="46" Canvas.Left="22" Canvas.Top="80"
-                        CornerRadius="12" Background="Transparent" Cursor="Hand"
+                <Border x:Name="BtnLeft" Width="30" Height="54" Canvas.Left="13" Canvas.Top="48"
+                        CornerRadius="15" Background="Transparent" Cursor="Hand"
                         MouseLeftButtonDown="OnButtonClick" Tag="Left" ToolTip="方向左">
-                    <Path Data="M 5 0 L 0 5 L 5 10" Stroke="#7F8796" StrokeThickness="1.4"
+                    <Path Data="M 4.5 0 L 0 4.5 L 4.5 9" Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.4"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
-                <Border x:Name="BtnRight" Width="26" Height="46" Canvas.Left="98" Canvas.Top="80"
-                        CornerRadius="12" Background="Transparent" Cursor="Hand"
+                <Border x:Name="BtnRight" Width="30" Height="54" Canvas.Left="105" Canvas.Top="48"
+                        CornerRadius="15" Background="Transparent" Cursor="Hand"
                         MouseLeftButtonDown="OnButtonClick" Tag="Right" ToolTip="方向右">
-                    <Path Data="M 0 0 L 5 5 L 0 10" Stroke="#7F8796" StrokeThickness="1.4"
+                    <Path Data="M 0 0 L 4.5 4.5 L 0 9" Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.4"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
 
-                <!-- Center OK Button -->
-                <Border x:Name="BtnOk" Width="48" Height="48" Canvas.Left="49" Canvas.Top="79"
-                        CornerRadius="24" Background="#252932" BorderBrush="#393F4C" BorderThickness="1"
+                <!-- Center OK / Select Button -->
+                <Border x:Name="BtnOk" Width="52" Height="52" Canvas.Left="48" Canvas.Top="49"
+                        CornerRadius="26"
+                        Background="{DynamicResource RemoteKeyOkFill}"
+                        BorderBrush="{DynamicResource RemoteKeyBorder}"
+                        BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Ok" ToolTip="确认 (OK)">
-                    <TextBlock Text="OK" FontSize="10" FontWeight="SemiBold" Foreground="#9EA6B4"
+                    <TextBlock Text="OK" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource RemoteKeyGlyph}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
 
-                <!-- Row 1: Back + Assistant -->
-                <Border x:Name="BtnBack" Width="38" Height="38" Canvas.Left="25" Canvas.Top="178"
-                        CornerRadius="19" Background="#21242B" BorderBrush="#343944" BorderThickness="1"
+                <!-- Row 1: Back + Google Assistant (44px circular keys matching G9N9N proportions) -->
+                <Border x:Name="BtnBack" Width="44" Height="44" Canvas.Left="20" Canvas.Top="154"
+                        CornerRadius="22"
+                        Background="{DynamicResource RemoteKeyFill}"
+                        BorderBrush="{DynamicResource RemoteKeyBorder}"
+                        BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Back" ToolTip="返回">
-                    <Path Data="M 9 1 L 2 6 L 9 11 M 2 6 L 13 6" Stroke="#98A0AE" StrokeThickness="1.4"
+                    <Path Data="M 7.5 1 L 2 6 L 7.5 11 M 2 6 L 13 6"
+                          Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.45"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
-                <Border x:Name="BtnAssistant" Width="38" Height="38" Canvas.Left="83" Canvas.Top="178"
-                        CornerRadius="19" Background="#242830" BorderBrush="#404654" BorderThickness="1"
+                <Border x:Name="BtnAssistant" Width="44" Height="44" Canvas.Left="84" Canvas.Top="154"
+                        CornerRadius="22"
+                        Background="{DynamicResource RemoteAssistantFill}"
+                        BorderBrush="{DynamicResource RemoteAssistantBorder}"
+                        BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Assistant" ToolTip="语音助手（物理键）">
-                    <!-- Minimal geometric mic glyph -->
-                    <Canvas Width="14" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Width="6" Height="9" Canvas.Left="4" Canvas.Top="1" CornerRadius="3"
-                                BorderBrush="#D0D5DE" BorderThickness="1.3" />
-                        <Path Data="M 2 7 A 5 5 0 0 0 12 7 M 7 12 L 7 15 M 4.5 15 L 9.5 15"
-                              Stroke="#D0D5DE" StrokeThickness="1.2" />
+                    <!-- Signature 4-dot Google Assistant geometric mark -->
+                    <Canvas Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse Width="7.2" Height="7.2" Canvas.Left="1.4" Canvas.Top="2.8" Fill="{DynamicResource RemoteAssistantGlyph}" />
+                        <Ellipse Width="3.4" Height="3.4" Canvas.Left="10.0" Canvas.Top="6.0" Fill="{DynamicResource RemoteAssistantGlyph}" />
+                        <Ellipse Width="4.4" Height="4.4" Canvas.Left="9.6" Canvas.Top="11.0" Fill="{DynamicResource RemoteAssistantGlyph}" />
+                        <Ellipse Width="2.0" Height="2.0" Canvas.Left="14.4" Canvas.Top="4.2" Fill="{DynamicResource RemoteAssistantGlyph}" />
                     </Canvas>
                 </Border>
 
-                <!-- Row 2: Home + Mute -->
-                <Border x:Name="BtnHome" Width="38" Height="38" Canvas.Left="25" Canvas.Top="228"
-                        CornerRadius="19" Background="#21242B" BorderBrush="#343944" BorderThickness="1"
+                <!-- Row 2: Home + Mute (44px circular keys) -->
+                <Border x:Name="BtnHome" Width="44" Height="44" Canvas.Left="20" Canvas.Top="210"
+                        CornerRadius="22"
+                        Background="{DynamicResource RemoteKeyFill}"
+                        BorderBrush="{DynamicResource RemoteKeyBorder}"
+                        BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Home" ToolTip="主页">
-                    <Path Data="M 1 6 L 7 1 L 13 6 M 3 5.5 L 3 12 L 11 12 L 11 5.5"
-                          Stroke="#98A0AE" StrokeThickness="1.3"
+                    <Path Data="M 1 6.5 L 7 1.5 L 13 6.5 M 3 6 L 3 12.5 L 11 12.5 L 11 6"
+                          Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.35"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
-                <Border x:Name="BtnMute" Width="38" Height="38" Canvas.Left="83" Canvas.Top="228"
-                        CornerRadius="19" Background="#21242B" BorderBrush="#343944" BorderThickness="1"
+                <Border x:Name="BtnMute" Width="44" Height="44" Canvas.Left="84" Canvas.Top="210"
+                        CornerRadius="22"
+                        Background="{DynamicResource RemoteKeyFill}"
+                        BorderBrush="{DynamicResource RemoteKeyBorder}"
+                        BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Mute" ToolTip="静音">
                     <Path Data="M 1 5 L 4 5 L 8 2 L 8 12 L 4 9 L 1 9 Z M 10.5 4.5 L 14.5 9.5 M 14.5 4.5 L 10.5 9.5"
-                          Stroke="#98A0AE" StrokeThickness="1.25"
+                          Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.3"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
 
-                <!-- Row 3: YouTube + Netflix pills -->
-                <Border x:Name="BtnYouTube" Width="46" Height="28" Canvas.Left="22" Canvas.Top="282"
-                        CornerRadius="14" Background="#21242B" BorderBrush="#343944" BorderThickness="1"
+                <!-- Row 3: YouTube + Netflix (44px circular keys on real G9N9N) -->
+                <Border x:Name="BtnYouTube" Width="44" Height="44" Canvas.Left="20" Canvas.Top="266"
+                        CornerRadius="22"
+                        Background="{DynamicResource RemoteKeyFill}"
+                        BorderBrush="{DynamicResource RemoteKeyBorder}"
+                        BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="YouTube" ToolTip="YouTube 键">
-                    <TextBlock Text="YT" FontSize="10" FontWeight="SemiBold" Foreground="#98A0AE"
+                    <TextBlock Text="YT" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource RemoteKeyGlyph}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
-                <Border x:Name="BtnNetflix" Width="46" Height="28" Canvas.Left="78" Canvas.Top="282"
-                        CornerRadius="14" Background="#21242B" BorderBrush="#343944" BorderThickness="1"
+                <Border x:Name="BtnNetflix" Width="44" Height="44" Canvas.Left="84" Canvas.Top="266"
+                        CornerRadius="22"
+                        Background="{DynamicResource RemoteKeyFill}"
+                        BorderBrush="{DynamicResource RemoteKeyBorder}"
+                        BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Netflix" ToolTip="Netflix 键（默认智能语音）">
-                    <TextBlock x:Name="NetflixLabel" Text="NF" FontSize="10" FontWeight="SemiBold" Foreground="#C8CFD9"
+                    <TextBlock x:Name="NetflixLabel" Text="NF" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource RemoteKeyGlyphStrong}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
 
-                <!-- Row 4: Power + Input -->
-                <Border x:Name="BtnPower" Width="38" Height="38" Canvas.Left="25" Canvas.Top="326"
-                        CornerRadius="19" Background="#21242B" BorderBrush="#343944" BorderThickness="1"
+                <!-- Row 4: Recessed pill housing Power (left) + Status LED & Mic slot (center) + Input (right) -->
+                <Border Width="108" Height="36" Canvas.Left="20" Canvas.Top="326"
+                        CornerRadius="18"
+                        Background="{DynamicResource RemotePowerPillBg}"
+                        BorderBrush="{DynamicResource RemotePowerPillBorder}"
+                        BorderThickness="1" />
+
+                <Border x:Name="BtnPower" Width="28" Height="28" Canvas.Left="24" Canvas.Top="330"
+                        CornerRadius="14"
+                        Background="{DynamicResource RemoteKeyFill}"
+                        BorderBrush="{DynamicResource RemoteKeyBorder}"
+                        BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Power" ToolTip="电源键">
-                    <Path Data="M 6 1 L 6 6.5 M 3 2.8 A 4.8 4.8 0 1 0 9 2.8"
-                          Stroke="#98A0AE" StrokeThickness="1.3"
-                          HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Border>
-                <Border x:Name="BtnInput" Width="38" Height="38" Canvas.Left="83" Canvas.Top="326"
-                        CornerRadius="19" Background="#21242B" BorderBrush="#343944" BorderThickness="1"
-                        Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Input" ToolTip="输入源键">
-                    <Path Data="M 1 6 L 8 6 M 5.5 3.5 L 8 6 L 5.5 8.5 M 6 2 L 12 2 L 12 10 L 6 10"
-                          Stroke="#98A0AE" StrokeThickness="1.25"
+                    <Path Data="M 5.5 1 L 5.5 6 M 2.7 2.6 A 4.4 4.4 0 1 0 8.3 2.6"
+                          Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.3"
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
 
-                <!-- Bottom minimalist hardware engraving -->
+                <!-- Authentic G9N9N microphone acoustic slot & status LED centered between Power and Input -->
+                <Border x:Name="MicSlotPill" Width="9" Height="3.5" Canvas.Left="69.5" Canvas.Top="342.25"
+                        CornerRadius="1.75"
+                        Background="{DynamicResource RemoteLedIdle}"
+                        ToolTip="G9N9N 麦克风拾音孔 / 状态指示灯" />
+
+                <Border x:Name="BtnInput" Width="28" Height="28" Canvas.Left="96" Canvas.Top="330"
+                        CornerRadius="14"
+                        Background="{DynamicResource RemoteKeyFill}"
+                        BorderBrush="{DynamicResource RemoteKeyBorder}"
+                        BorderThickness="1"
+                        Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Input" ToolTip="输入源键">
+                    <Path Data="M 1 5.5 L 7.5 5.5 M 5.2 3.2 L 7.5 5.5 L 5.2 7.8 M 5.5 1.8 L 11 1.8 L 11 9.2 L 5.5 9.2"
+                          Stroke="{DynamicResource RemoteKeyGlyph}" StrokeThickness="1.2"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+
+                <!-- Bottom chin minimalist engraving (clean like the real G9N9N lower body) -->
                 <TextBlock Text="G9N9N" FontFamily="{StaticResource MonoFont}" FontSize="9"
-                           Foreground="#464C58" Canvas.Left="58" Canvas.Top="398" />
-                <Ellipse Width="3" Height="3" Canvas.Left="71.5" Canvas.Top="422" Fill="#2E333D" />
+                           Foreground="{DynamicResource RemoteEngraving}" Canvas.Left="59.5" Canvas.Top="402" />
             </Canvas>
         </Border>
     </Grid>

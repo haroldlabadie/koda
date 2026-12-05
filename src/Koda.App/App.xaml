@@ -5,6 +5,7 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Theme/PaletteDark.xaml" />
                 <ResourceDictionary Source="Theme/KodaTheme.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
