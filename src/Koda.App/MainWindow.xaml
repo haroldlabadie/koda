@@ -258,7 +258,7 @@
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboSingle" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
                                             <TextBox x:Name="ParamSingle" Style="{StaticResource StudioTextBox}" Margin="0,8,0,0" Visibility="Collapsed"
-                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown"
+                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown" PreviewKeyUp="OnShortcutBoxPreviewKeyUp"
                                                      GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                         </StackPanel>
                                     </Grid>
@@ -278,7 +278,7 @@
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboDouble" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
                                             <TextBox x:Name="ParamDouble" Style="{StaticResource StudioTextBox}" Margin="0,8,0,0" Visibility="Collapsed"
-                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown"
+                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown" PreviewKeyUp="OnShortcutBoxPreviewKeyUp"
                                                      GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                         </StackPanel>
                                     </Grid>
@@ -298,7 +298,7 @@
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboLong" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
                                             <TextBox x:Name="ParamLong" Style="{StaticResource StudioTextBox}" Margin="0,8,0,0" Visibility="Collapsed"
-                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown"
+                                                     TextChanged="OnBindingParamChanged" PreviewKeyDown="OnShortcutBoxPreviewKeyDown" PreviewKeyUp="OnShortcutBoxPreviewKeyUp"
                                                      GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                         </StackPanel>
                                     </Grid>
@@ -344,7 +344,8 @@
                                             <ColumnDefinition Width="120" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="触发方式" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock Text="软件快捷键方式" Style="{StaticResource FieldLabel}"
+                                                   ToolTip="决定 Koda 向听写软件（微信输入法/豆包等）发送快捷键的方式，不影响遥控器短按/长按" />
                                         <ComboBox x:Name="ComboTriggerStyle" Grid.Column="1" Style="{StaticResource StudioComboBox}" SelectionChanged="OnVoiceSettingChanged" />
                                     </Grid>
 
@@ -355,9 +356,10 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="听写快捷键" Style="{StaticResource FieldLabel}" />
                                         <TextBox x:Name="BoxDictationShortcut" Grid.Column="1" Style="{StaticResource StudioTextBox}"
-                                                 ctrl:TextBoxAssist.Placeholder="点击此处后直接按下组合键，如 Shift+Ctrl+Win"
-                                                 ToolTip="点击输入框后直接按下目标组合键（按 Backspace 清空）"
-                                                 PreviewKeyDown="OnDictationShortcutKeyDown" TextChanged="OnDictationShortcutTextChanged"
+                                                 ctrl:TextBoxAssist.Placeholder="点击此处按住组合键（如 Ctrl+Shift+Win）松手录入，Backspace 清空"
+                                                 ToolTip="点击输入框，按住目标组合键（如 Ctrl+Shift+Win）松手即可录入，或点右侧听写目标恢复预设"
+                                                 PreviewKeyDown="OnDictationShortcutKeyDown" PreviewKeyUp="OnDictationShortcutKeyUp"
+                                                 TextChanged="OnDictationShortcutTextChanged"
                                                  GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                     </Grid>
                                 </StackPanel>
@@ -437,11 +439,11 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,16,0">
-                                            <TextBlock Text="悬浮语音指示条" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                            <TextBlock Text="录音期间在屏幕底部居中显示极简电平与计时胶囊（不抢占窗口焦点）"
+                                            <TextBlock Text="悬浮语音指示条（可选）" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock Text="使用微信输入法等自带状态条的工具时建议关闭；仅在无内置提示的听写工具下按需开启"
                                                        FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                         </StackPanel>
-                                        <CheckBox x:Name="ToggleVoiceHud" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="True"
+                                        <CheckBox x:Name="ToggleVoiceHud" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="False"
                                                   Checked="OnVoiceSwitchChanged" Unchecked="OnVoiceSwitchChanged" />
                                     </Grid>
                                 </StackPanel>

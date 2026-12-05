@@ -128,6 +128,19 @@ public partial class App : Application
         RenderWindowToPng(win, "voice", Path.Combine(outputDir, "voice.png"));
         RenderWindowToPng(win, "diag", Path.Combine(outputDir, "diag.png"));
 
+        var trayMenu = new TrayMenuWindow
+        {
+            Left = -20000,
+            Top = -20000,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
+        trayMenu.UpdateState(connected: true, recording: false, mappingEnabled: true);
+        trayMenu.Show();
+        FlushDispatcher();
+        trayMenu.UpdateLayout();
+        RenderVisualToPng(trayMenu, Path.Combine(outputDir, "tray-dark.png"));
+
         hud.Left = -20000;
         hud.Top = -20000;
         hud.Show();
@@ -146,11 +159,17 @@ public partial class App : Application
         RenderWindowToPng(win, "voice", Path.Combine(outputDir, "voice-light.png"));
         RenderWindowToPng(win, "diag", Path.Combine(outputDir, "diag-light.png"));
 
+        trayMenu.UpdateState(connected: true, recording: false, mappingEnabled: true);
+        FlushDispatcher();
+        trayMenu.UpdateLayout();
+        RenderVisualToPng(trayMenu, Path.Combine(outputDir, "tray-light.png"));
+
         hud.UpdateLevel(0.68f);
         FlushDispatcher();
         hud.UpdateLayout();
         RenderVisualToPng(hud, Path.Combine(outputDir, "hud-light.png"));
 
+        trayMenu.Close();
         hud.Close();
         win.ForceExit();
         try { File.Delete(tempCfg); } catch { }
@@ -260,14 +279,37 @@ public partial class App : Application
             win.ToggleMapping.IsChecked = true;
             FlushDispatcher();
 
-            // 7. Verify Sliders & Voice tab settings
+            // 7. Verify Sliders & Voice tab settings (including default ShowVoiceHud=false and ShortcutRecorder sequential modifier capture)
             win.TabVoice.IsChecked = true;
             FlushDispatcher();
+            Assert(!ctrl.Config.ShowVoiceHud && win.ToggleVoiceHud.IsChecked == false, "ShowVoiceHud should default to false");
             win.SliderGain.Value = 16;
             win.SliderHoldMs.Value = 700;
             FlushDispatcher();
             Assert(win.LabelGainValue.Text == "+16 dB" && Math.Abs(ctrl.Config.Voice.GainDb - 16) < 0.01, "Gain slider failed");
             Assert(win.LabelHoldValue.Text == "700 ms" && ctrl.Config.Voice.HoldThresholdMs == 700, "Hold slider failed");
+
+            // Test sequential Ctrl -> Shift -> Win -> release commits "Ctrl+Shift+Win" (not truncated at Ctrl+Shift)
+            var rec = new ShortcutRecorder();
+            Assert(rec.OnKeyDown(Key.LeftCtrl, Key.None, ModifierKeys.None, out var p1, out var c1) && p1 == "Ctrl" && c1 == null, "Step 1 Ctrl preview failed");
+            Assert(rec.OnKeyDown(Key.LeftShift, Key.None, ModifierKeys.Control, out var p2, out var c2) && p2 == "Ctrl+Shift" && c2 == null, "Step 2 Ctrl+Shift preview failed");
+            Assert(rec.OnKeyDown(Key.LWin, Key.None, ModifierKeys.Control | ModifierKeys.Shift, out var p3, out var c3) && p3 == "Ctrl+Shift+Win" && c3 == null, "Step 3 Ctrl+Shift+Win preview failed");
+            Assert(rec.OnKeyUp(Key.LWin, Key.None, out var committedChord) && committedChord == "Ctrl+Shift+Win", $"Expected Ctrl+Shift+Win on release, got '{committedChord}'");
+            // Verify subsequent key-ups of remaining modifiers in the same release sequence do not overwrite
+            Assert(!rec.OnKeyUp(Key.LeftShift, Key.None, out _), "Second modifier release should be ignored");
+            Assert(!rec.OnKeyUp(Key.LeftCtrl, Key.None, out _), "Third modifier release should be ignored");
+            // Verify normal modifier+key (e.g. Win+H) commits immediately on keydown and ignores Win keyup
+            Assert(rec.OnKeyDown(Key.LWin, Key.None, ModifierKeys.None, out _, out var w1) && w1 == null, "Win hold should preview only");
+            Assert(rec.OnKeyDown(Key.H, Key.None, ModifierKeys.Windows, out _, out var w2) && w2 == "Win+H", $"Expected Win+H, got '{w2}'");
+            Assert(!rec.OnKeyUp(Key.LWin, Key.None, out _), "Win release after Win+H should be ignored");
+
+            // Test TrayMenuWindow state updates & theme rendering
+            var trayWin = new TrayMenuWindow { Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
+            trayWin.UpdateState(connected: true, recording: false, mappingEnabled: true);
+            trayWin.Show();
+            FlushDispatcher();
+            Assert(trayWin.StatusLabel.Text.Contains("G9N9N"), "TrayMenuWindow status label mismatch");
+            trayWin.Close();
 
             // 8. Verify Close behavior when MinimizeToTrayOnClose = true (hides, doesn't exit, can re-show)
             ctrl.ConfigStore.Update(c => c.MinimizeToTrayOnClose = true);

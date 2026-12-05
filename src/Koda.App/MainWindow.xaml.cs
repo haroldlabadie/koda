@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private readonly KodaController _controller;
     private readonly VoiceHudWindow _hud;
     private readonly DispatcherTimer _noticeTimer;
+    private readonly ShortcutRecorder _shortcutRecorder = new();
     private bool _suppressUiEvents;
     private bool _forceClose;
     private bool _mockPreviewMode;
@@ -153,8 +154,8 @@ public partial class MainWindow : Window
 
         ComboTriggerStyle.ItemsSource = new ChoiceItem<DictationTriggerStyle>[]
         {
-            new(DictationTriggerStyle.ClickToToggle, "单击切换（开始按一次，结束再按一次）"),
-            new(DictationTriggerStyle.HoldToTalk, "按住触发（录音期间持续按住快捷键）")
+            new(DictationTriggerStyle.ClickToToggle, "切换式快捷键（开始/结束各发一次，适配微信输入法）"),
+            new(DictationTriggerStyle.HoldToTalk, "按住式快捷键（录音期间持续按住，适配豆包输入法）")
         };
 
         ComboAutoStop.ItemsSource = new ChoiceItem<int>[]
@@ -427,45 +428,95 @@ public partial class MainWindow : Window
     private void OnShortcutBoxGotFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
         if (sender == BoxDictationShortcut || (sender is TextBox tb && Equals(tb.Tag, "shortcut")))
+        {
+            _shortcutRecorder.Reset();
             _controller.IsMappingPausedForCapture = true;
+        }
     }
 
     private void OnShortcutBoxLostFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
+        _shortcutRecorder.Reset();
         _controller.IsMappingPausedForCapture = false;
     }
 
     private void OnShortcutBoxPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (sender is not TextBox box || !Equals(box.Tag, "shortcut")) return;
-        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key is Key.Back or Key.Delete)
-        {
-            box.Text = string.Empty;
-            e.Handled = true;
-            return;
-        }
-        if (TryCaptureShortcut(e, out string chord))
-        {
-            box.Text = chord;
-            box.CaretIndex = chord.Length;
-            e.Handled = true;
-        }
+        HandleShortcutKeyDown(box, e, persistDictation: false);
+    }
+
+    private void OnShortcutBoxPreviewKeyUp(object sender, KeyEventArgs e)
+    {
+        if (sender is not TextBox box || !Equals(box.Tag, "shortcut")) return;
+        HandleShortcutKeyUp(box, e, persistDictation: false);
     }
 
     private void OnDictationShortcutKeyDown(object sender, KeyEventArgs e)
     {
+        HandleShortcutKeyDown(BoxDictationShortcut, e, persistDictation: true);
+    }
+
+    private void OnDictationShortcutKeyUp(object sender, KeyEventArgs e)
+    {
+        HandleShortcutKeyUp(BoxDictationShortcut, e, persistDictation: true);
+    }
+
+    private void HandleShortcutKeyDown(TextBox box, KeyEventArgs e, bool persistDictation)
+    {
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key is Key.Back or Key.Delete)
         {
-            BoxDictationShortcut.Text = string.Empty;
+            _shortcutRecorder.Reset();
+            bool prev = _suppressUiEvents;
+            _suppressUiEvents = true;
+            box.Text = string.Empty;
+            _suppressUiEvents = prev;
+            if (!persistDictation) SaveCurrentButtonBinding(updateParamVisibility: false);
             e.Handled = true;
             return;
         }
-        if (TryCaptureShortcut(e, out string chord))
+
+        if (_shortcutRecorder.OnKeyDown(e.Key, e.SystemKey, Keyboard.Modifiers, out string? preview, out string? committed))
         {
-            BoxDictationShortcut.Text = chord;
-            BoxDictationShortcut.CaretIndex = chord.Length;
+            if (committed != null)
+            {
+                bool prev = _suppressUiEvents;
+                _suppressUiEvents = true;
+                box.Text = committed;
+                box.CaretIndex = committed.Length;
+                _suppressUiEvents = prev;
+                if (persistDictation) _controller.ConfigStore.Update(c => c.Voice.Shortcut = committed);
+                else SaveCurrentButtonBinding(updateParamVisibility: false);
+            }
+            else if (preview != null)
+            {
+                // Show live held-modifier preview without prematurely saving partial chord
+                bool prev = _suppressUiEvents;
+                _suppressUiEvents = true;
+                box.Text = preview;
+                box.CaretIndex = preview.Length;
+                _suppressUiEvents = prev;
+            }
+            e.Handled = true;
+        }
+    }
+
+    private void HandleShortcutKeyUp(TextBox box, KeyEventArgs e, bool persistDictation)
+    {
+        if (_shortcutRecorder.OnKeyUp(e.Key, e.SystemKey, out string? committed) && committed != null)
+        {
+            bool prev = _suppressUiEvents;
+            _suppressUiEvents = true;
+            box.Text = committed;
+            box.CaretIndex = committed.Length;
+            _suppressUiEvents = prev;
+
+            if (persistDictation)
+                _controller.ConfigStore.Update(c => c.Voice.Shortcut = committed);
+            else
+                SaveCurrentButtonBinding(updateParamVisibility: false);
+
             e.Handled = true;
         }
     }
@@ -479,50 +530,6 @@ public partial class MainWindow : Window
             _controller.ConfigStore.Update(c => c.Voice.Shortcut = text);
         }
     }
-
-    private static bool TryCaptureShortcut(KeyEventArgs e, out string formatted)
-    {
-        formatted = string.Empty;
-        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key is Key.Back or Key.Delete or Key.Tab) return false;
-
-        var mods = Keyboard.Modifiers;
-        if (key is Key.LeftCtrl or Key.RightCtrl) mods |= ModifierKeys.Control;
-        if (key is Key.LeftShift or Key.RightShift) mods |= ModifierKeys.Shift;
-        if (key is Key.LeftAlt or Key.RightAlt) mods |= ModifierKeys.Alt;
-        if (key is Key.LWin or Key.RWin) mods |= ModifierKeys.Windows;
-
-        var parts = new List<string>();
-        if (mods.HasFlag(ModifierKeys.Control)) parts.Add("Ctrl");
-        if (mods.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
-        if (mods.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
-        if (mods.HasFlag(ModifierKeys.Windows)) parts.Add("Win");
-
-        bool isModKey = key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
-            or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin;
-        if (!isModKey)
-        {
-            parts.Add(FormatWpfKey(key));
-        }
-        else if (parts.Count < 2)
-        {
-            return false;
-        }
-
-        if (parts.Count == 0) return false;
-        formatted = string.Join("+", parts);
-        return true;
-    }
-
-    private static string FormatWpfKey(Key key) => key switch
-    {
-        Key.Return => "Enter",
-        Key.Escape => "Esc",
-        Key.Prior => "PageUp",
-        Key.Next => "PageDown",
-        >= Key.D0 and <= Key.D9 => ((char)('0' + (key - Key.D0))).ToString(),
-        _ => key.ToString()
-    };
 
     private void OnThemeToggleClick(object sender, RoutedEventArgs e)
     {

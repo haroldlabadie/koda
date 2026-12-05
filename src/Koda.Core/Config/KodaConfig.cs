@@ -65,7 +65,7 @@ public sealed class KodaConfig
     public bool CustomMappingEnabled { get; set; } = true;
     public bool LaunchAtStartup { get; set; }
     public bool MinimizeToTrayOnClose { get; set; } = true;
-    public bool ShowVoiceHud { get; set; } = true;
+    public bool ShowVoiceHud { get; set; } = false;
     public RemoteRecord? Remote { get; set; }
     public VoiceProfile Voice { get; set; } = new();
     public List<ButtonBinding> Bindings { get; set; } = CreateDefaultBindings();
