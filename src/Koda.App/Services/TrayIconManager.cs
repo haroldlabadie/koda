@@ -58,15 +58,24 @@ public sealed class TrayIconManager : IDisposable
         using var bmp = new Bitmap(32, 32);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.Clear(Color.Transparent);
 
-        using var bg = new SolidBrush(Color.FromArgb(0x18, 0x1A, 0x1F));
-        using var ring = new Pen(recording ? Color.FromArgb(0xE5, 0x59, 0x3C) : Color.FromArgb(0x52, 0x58, 0x66), 2.2f);
+        using var bg = new SolidBrush(Color.FromArgb(0x18, 0x1B, 0x22));
+        using var ring = new Pen(recording ? Color.FromArgb(0xE5, 0x59, 0x3C) : Color.FromArgb(0x52, 0x5A, 0x6A), 2.2f);
         g.FillEllipse(bg, 2, 2, 28, 28);
         g.DrawEllipse(ring, 2, 2, 28, 28);
 
-        using var dot = new SolidBrush(recording ? Color.FromArgb(0xE5, 0x59, 0x3C) : Color.FromArgb(0xEC, 0xEE, 0xF2));
-        g.FillEllipse(dot, 10, 10, 12, 12);
+        if (recording)
+        {
+            using var core = new SolidBrush(Color.FromArgb(0xF0, 0x6A, 0x4E));
+            g.FillEllipse(core, 9, 9, 14, 14);
+        }
+        else
+        {
+            using var dot = new SolidBrush(Color.FromArgb(0xE5, 0x59, 0x3C));
+            g.FillEllipse(dot, 10, 10, 12, 12);
+        }
 
         IntPtr hIcon = bmp.GetHicon();
         try

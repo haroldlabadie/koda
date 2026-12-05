@@ -8,8 +8,13 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\koda.ico</ApplicationIcon>
     <CETCompat>false</CETCompat>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\koda.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Koda.Core\Koda.Core.csproj" />

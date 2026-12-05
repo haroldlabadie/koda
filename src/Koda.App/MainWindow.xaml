@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ctrl="clr-namespace:Koda.App.Controls"
         Title="Koda"
+        Icon="pack://application:,,,/Assets/koda.ico"
         Width="960" Height="696"
         MinWidth="880" MinHeight="620"
         WindowStartupLocation="CenterScreen"
