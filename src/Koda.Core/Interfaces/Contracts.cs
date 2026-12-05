@@ -35,10 +35,20 @@ public interface IKeyInjector : IDisposable
     bool Release();
 }
 
+public enum ConnectionState
+{
+    Disconnected,
+    Connecting,
+    Connected,
+    Error
+}
+
 public interface IG9N9NLink : IDisposable
 {
     bool IsConnected { get; }
     bool IsReady { get; }
+    ConnectionState ConnectionState { get; }
+    string ConnectionDetail { get; }
     VoicePhase Phase { get; }
     ulong ConnectedAddress { get; }
     string ConnectedName { get; }
@@ -52,6 +62,7 @@ public interface IG9N9NLink : IDisposable
     float LinearGain { get; set; }
     int AutoStopMinutes { get; set; }
     bool AutoRecoverSilentStream { get; set; }
+    int NativeHoldThresholdMs { get; set; }
 
     event Action<bool, string>? ConnectionChanged;
     event Action<VoicePhase>? PhaseChanged;

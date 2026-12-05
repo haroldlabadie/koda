@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using Koda.App.Services;
 using Koda.Core.Config;
 using Koda.Core.Mapping;
@@ -67,8 +68,12 @@ public partial class RemoteCanvasControl : UserControl
         _smartVoiceButtons.Clear();
         foreach (var b in config.Bindings)
         {
-            if (b.SingleClick.Kind == ActionKind.SmartVoice || b.LongPress.Kind == ActionKind.SmartVoice)
+            if (b.IsPureSmartVoice)
                 _smartVoiceButtons.Add(b.Button);
+            if (_buttons.TryGetValue(b.Button, out var el))
+            {
+                el.ToolTip = $"{G9N9NProtocol.DisplayName(b.Button)} · 单击：{ActionCatalog.Summarize(b.SingleClick)}";
+            }
         }
         RefreshVisuals();
     }
@@ -95,9 +100,9 @@ public partial class RemoteCanvasControl : UserControl
 
     private void ApplyHardwareStatusVisuals()
     {
-        // Authentic G9N9N mic slot stays subtle/engraved when idle and glows vermilion during active voice capture
+        // Keep the remote shell border calm and neutral; only the physical mic slot glows during active voice capture
         MicSlotPill.Background = _isRecording ? Res("AccentBrush") : Res("RemoteLedIdle");
-        RemoteShell.BorderBrush = _isRecording ? Res("AccentBrush") : Res("RemoteShellBorder");
+        RemoteShell.BorderBrush = Res("RemoteShellBorder");
     }
 
     private void OnButtonClick(object sender, MouseButtonEventArgs e)
@@ -121,6 +126,10 @@ public partial class RemoteCanvasControl : UserControl
         Brush accent = Res("AccentBrush");
         Brush smartBorder = Res("RemoteSmartVoiceBorder");
         Brush transparent = System.Windows.Media.Brushes.Transparent;
+        Brush pressedInk = System.Windows.Media.Brushes.White;
+        Brush keyGlyph = Res("RemoteKeyGlyph");
+        Brush keyGlyphStrong = Res("RemoteKeyGlyphStrong");
+        Brush assistantGlyph = Res("RemoteAssistantGlyph");
 
         foreach (var (btn, el) in _buttons)
         {
@@ -130,6 +139,13 @@ public partial class RemoteCanvasControl : UserControl
             bool isDpadEdge = btn is G9N9NButton.Up or G9N9NButton.Down or G9N9NButton.Left or G9N9NButton.Right;
             bool isVolume = btn is G9N9NButton.VolumeUp or G9N9NButton.VolumeDown;
             bool isAssistant = btn == G9N9NButton.Assistant;
+
+            Brush glyphBrush = isPressed
+                ? pressedInk
+                : isAssistant
+                    ? assistantGlyph
+                    : (btn == G9N9NButton.Netflix ? keyGlyphStrong : keyGlyph);
+            ApplyButtonGlyphBrush(el, glyphBrush);
 
             if (isPressed)
             {
@@ -181,6 +197,25 @@ public partial class RemoteCanvasControl : UserControl
                 el.BorderBrush = idleBorder;
                 el.BorderThickness = new Thickness(1);
             }
+        }
+    }
+
+    private static void ApplyButtonGlyphBrush(Border container, Brush brush)
+    {
+        switch (container.Child)
+        {
+            case Path path:
+                path.Stroke = brush;
+                break;
+            case TextBlock tb:
+                tb.Foreground = brush;
+                break;
+            case Canvas canvas:
+                foreach (var child in canvas.Children)
+                {
+                    if (child is Ellipse ellipse) ellipse.Fill = brush;
+                }
+                break;
         }
     }
 

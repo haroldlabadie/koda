@@ -60,7 +60,7 @@ public sealed class NativeSmartToggleState
         lock (_lock) _receivedAudio = true;
     }
 
-    public bool TryBeginReopenOnStop(bool isRemoteStop, bool localCloseRequested, long nowMs, bool is011BFirmware, out ulong generation)
+    public bool TryBeginReopenOnStop(bool isRemoteStop, bool localCloseRequested, long nowMs, bool is011BFirmware, out ulong generation, long holdThresholdMs = HoldThresholdMs)
     {
         lock (_lock)
         {
@@ -69,7 +69,8 @@ public sealed class NativeSmartToggleState
                 return false;
 
             long heldMs = Math.Max(0, nowMs - _pressStartedMs);
-            bool isNormalShortTap = heldMs < HoldThresholdMs;
+            long threshold = Math.Clamp(holdThresholdMs, 250, 1500);
+            bool isNormalShortTap = heldMs < threshold;
             bool isDelayed011BTap = is011BFirmware && !_receivedAudio && heldMs is >= DelayedTapMinMs and <= DelayedTapMaxMs;
 
             if (!isNormalShortTap && !isDelayed011BTap)

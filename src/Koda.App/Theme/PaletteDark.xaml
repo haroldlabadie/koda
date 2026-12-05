@@ -9,8 +9,8 @@
     <SolidColorBrush x:Key="BorderStrong" Color="#383E4A" />
 
     <SolidColorBrush x:Key="InkPrimary" Color="#F1F2F4" />
-    <SolidColorBrush x:Key="InkSecondary" Color="#8D95A2" />
-    <SolidColorBrush x:Key="InkMuted" Color="#5B626E" />
+    <SolidColorBrush x:Key="InkSecondary" Color="#9AA2AF" />
+    <SolidColorBrush x:Key="InkMuted" Color="#777F8E" />
 
     <!-- Single Signature Functional Accent: Braun Record Vermilion -->
     <SolidColorBrush x:Key="AccentBrush" Color="#E5593C" />

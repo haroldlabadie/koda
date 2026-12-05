@@ -38,7 +38,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private const long RenewalWindowMs = 54_000;
     private const long RenewalTimeoutMs = 3_000;
     private const int RenewalGapMs = 24;
-    private const long HoldReleaseSilenceMs = 100;
+    private const long HoldReleaseSilenceMs = 240;
     private const long NoPacketTimeoutMs = 4_000;
     private const long SilentHealCheckDelayMs = 1_100;
     private const long PureZeroHealDelayMs = 1_450;
@@ -83,6 +83,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private AtvvCapabilities? _caps;
     private int _frameSize = 120;
     private volatile VoicePhase _phase = VoicePhase.Idle;
+    private volatile ConnectionState _connectionState = ConnectionState.Disconnected;
+    private string _connectionDetail = "等待遥控器连接";
     private int _connGen;
     private int _sessionGen;
     private int _audioGen;
@@ -116,6 +118,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
     public bool IsConnected => _device is { ConnectionStatus: BluetoothConnectionStatus.Connected };
     public bool IsReady { get; private set; }
+    public ConnectionState ConnectionState => _connectionState;
+    public string ConnectionDetail => _connectionDetail;
     public VoicePhase Phase => _phase;
     public ulong ConnectedAddress => _device?.BluetoothAddress ?? 0;
     public string ConnectedName => _device?.Name ?? string.Empty;
@@ -129,6 +133,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     public float LinearGain { get; set; } = AudioProcessor.DbToLinear(10.0);
     public int AutoStopMinutes { get; set; } = 5;
     public bool AutoRecoverSilentStream { get; set; } = true;
+    public int NativeHoldThresholdMs { get; set; } = 550;
 
     public event Action<bool, string>? ConnectionChanged;
     public event Action<VoicePhase>? PhaseChanged;
@@ -138,7 +143,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     public event Action<string>? DiagnosticNotice;
     public event Action? DeviceInfoUpdated;
 
-    private bool Is011B => ProductVersion == ZhuhaiJieli011B;
+    private bool Is011B => ProductVersion == ZhuhaiJieli011B || ProductVersion == null;
     private ushort AtvvVersion => _caps?.Version ?? 0x0100;
     private byte SelectedCodec => _caps?.SelectedCodec ?? AtvvProtocol.CodecAdpcm16k;
 
@@ -193,14 +198,17 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             gen = ++_connGen;
             _connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connToken = _connCts.Token;
+            _connectionState = ConnectionState.Connecting;
+            _connectionDetail = "正在连接遥控器…";
         }
+        ConnectionChanged?.Invoke(false, _connectionDetail);
 
         try
         {
             var device = await BluetoothLEDevice.FromBluetoothAddressAsync(bluetoothAddress).AsTask(connToken).ConfigureAwait(false);
             if (device == null)
             {
-                ConnectionChanged?.Invoke(false, "未找到蓝牙遥控器");
+                SetConnectionFailure(ConnectionState.Disconnected, "未找到蓝牙遥控器");
                 return false;
             }
 
@@ -220,7 +228,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             {
                 session?.Dispose();
                 device.Dispose();
-                ConnectionChanged?.Invoke(false, "遥控器未响应 ATVV 语音服务（请按任意键唤醒）");
+                SetConnectionFailure(ConnectionState.Disconnected, "遥控器休眠或未就绪（请按任意键唤醒）");
                 return false;
             }
 
@@ -234,7 +242,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 service.Dispose();
                 session?.Dispose();
                 device.Dispose();
-                ConnectionChanged?.Invoke(false, "ATVV 特征值不完整");
+                SetConnectionFailure(ConnectionState.Error, "ATVV 特征值不完整");
                 return false;
             }
 
@@ -260,7 +268,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (aSub != GattCommunicationStatus.Success || cSub != GattCommunicationStatus.Success)
             {
                 await DisconnectAsync().ConfigureAwait(false);
-                ConnectionChanged?.Invoke(false, "订阅语音通知失败");
+                SetConnectionFailure(ConnectionState.Error, "订阅语音通知失败");
                 return false;
             }
 
@@ -268,7 +276,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (capWrite != GattCommunicationStatus.Success)
             {
                 await DisconnectAsync().ConfigureAwait(false);
-                ConnectionChanged?.Invoke(false, "ATVV 能力协商发送失败");
+                SetConnectionFailure(ConnectionState.Error, "ATVV 能力协商发送失败");
                 return false;
             }
 
@@ -277,7 +285,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (caps == null)
             {
                 await DisconnectAsync().ConfigureAwait(false);
-                ConnectionChanged?.Invoke(false, "ATVV 能力协商超时");
+                SetConnectionFailure(ConnectionState.Error, "ATVV 能力协商超时");
                 return false;
             }
 
@@ -290,6 +298,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 _frameSize = caps.FrameSize;
                 EtwHints = hints;
                 IsReady = true;
+                _connectionState = ConnectionState.Connected;
+                _connectionDetail = device.Name;
             }
 
             KodaLog.Info("BLE", $"Connected '{device.Name}' (0x{bluetoothAddress:X12}), frame={_frameSize}B, ATVV=0x{caps.Version:X4}");
@@ -305,9 +315,19 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         {
             KodaLog.Error("BLE", $"Connect failed for 0x{bluetoothAddress:X12}", ex);
             await DisconnectAsync().ConfigureAwait(false);
-            ConnectionChanged?.Invoke(false, $"连接异常: {ex.Message}");
+            SetConnectionFailure(ConnectionState.Error, $"连接异常: {ex.Message}");
             return false;
         }
+    }
+
+    private void SetConnectionFailure(ConnectionState state, string detail)
+    {
+        lock (_lock)
+        {
+            _connectionState = state;
+            _connectionDetail = detail;
+        }
+        ConnectionChanged?.Invoke(false, detail);
     }
 
     public Task DisconnectAsync()
@@ -322,6 +342,12 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             _sessionGen++;
             _audioGen++;
             IsReady = false;
+            _connectionState = ConnectionState.Disconnected;
+            _connectionDetail = "遥控器已断开";
+            ProductVersion = null;
+            FirmwareRevision = null;
+            Manufacturer = null;
+            BatteryPercent = -1;
             SetPhaseLocked(VoicePhase.Idle);
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
             _nativeToggle.Reset();
@@ -435,7 +461,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         {
             KodaLog.Warn("BLE", $"StartVoice aborted: gatt={writeStatus}, audioReady={audioReady}");
             await AbortOpeningAsync(connGen, sessGen).ConfigureAwait(false);
-            if (!audioReady) DiagnosticNotice?.Invoke("VB-CABLE 音频输出未就绪");
+            DiagnosticNotice?.Invoke(!audioReady ? "VB-CABLE 音频输出未就绪" : $"开麦指令发送失败 ({writeStatus})");
             return false;
         }
 
@@ -445,6 +471,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         {
             KodaLog.Warn("BLE", "Timed out waiting for ATVV AUDIO_START");
             await AbortOpeningAsync(connGen, sessGen).ConfigureAwait(false);
+            DiagnosticNotice?.Invoke("遥控器未响应开麦请求，请重试或点击重连");
             return false;
         }
 
@@ -741,7 +768,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
             long now = Environment.TickCount64;
             if (NativeVoiceMode == NativeVoiceMode.SmartToggle &&
-                _nativeToggle.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, now, Is011B, out _))
+                _nativeToggle.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, now, Is011B, out _, NativeHoldThresholdMs))
             {
                 reopenNative = true;
                 _awaitingRenewal = true;
@@ -853,22 +880,26 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                     triggerSilentHeal = true;
                 }
             }
-            else if (!_awaitingRenewal && !_awaitingSilentHeal && now - _lastPacketTick > NoPacketTimeoutMs)
+
+            if (!triggerStop && !triggerSilentHeal && !_awaitingRenewal && !_awaitingSilentHeal)
             {
-                triggerStop = true;
-                stopReason = "遥控器音频流中断";
-            }
-            else if (_remoteHoldToTalk && _packetCount > 0 && now - _lastPacketTick >= HoldReleaseSilenceMs)
-            {
-                triggerStop = true;
-                stopReason = "按住说话释放";
-            }
-            else if (Is011B && !_awaitingRenewal && !_awaitingSilentHeal && now - _windowStartedTick >= RenewalWindowMs)
-            {
-                _awaitingRenewal = true;
-                _renewalSentTick = now;
-                _renewalCount++;
-                triggerRenewal = true;
+                if (now - _lastPacketTick > NoPacketTimeoutMs)
+                {
+                    triggerStop = true;
+                    stopReason = "遥控器音频流中断";
+                }
+                else if (_remoteHoldToTalk && _packetCount > 0 && now - _lastPacketTick >= HoldReleaseSilenceMs)
+                {
+                    triggerStop = true;
+                    stopReason = "按住说话释放";
+                }
+                else if (Is011B && now - _windowStartedTick >= RenewalWindowMs)
+                {
+                    _awaitingRenewal = true;
+                    _renewalSentTick = now;
+                    _renewalCount++;
+                    triggerRenewal = true;
+                }
             }
         }
 
@@ -880,12 +911,14 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         }
         else if (triggerRenewal)
         {
-            KodaLog.Info("BLE", "Proactively renewing 0x011B 60s audio window at 54s");
+            KodaLog.Info("BLE", $"Proactively renewing 0x011B 60s audio window (#{_renewalCount}) at 54s");
             _ = PerformSeamlessMicCycleAsync(sessGen, ensureAudioLevels: false);
         }
         else if (triggerStop)
         {
             KodaLog.Info("BLE", $"Watchdog stopping voice: {stopReason}");
+            if (!string.IsNullOrEmpty(stopReason) && stopReason != "按住说话释放")
+                DiagnosticNotice?.Invoke($"录音已自动停止：{stopReason}");
             _ = StopVoiceAsync(skipRemoteCloseWait: true);
         }
     }

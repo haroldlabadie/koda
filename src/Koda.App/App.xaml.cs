@@ -84,10 +84,23 @@ public partial class App : Application
         _tray.MappingToggled += enabled => _controller.ConfigStore.Update(c => c.CustomMappingEnabled = enabled);
         _tray.ExitRequested += () => Dispatcher.BeginInvoke(ExitApplication);
 
-        _controller.StateChanged += () => Dispatcher.BeginInvoke(() =>
+        void SyncTrayState()
         {
             bool rec = _controller.Link.Phase is VoicePhase.Opening or VoicePhase.Streaming;
-            _tray.UpdateState(_controller.Link.IsReady, rec, _controller.Config.CustomMappingEnabled);
+            _tray.UpdateState(_controller.Link.ConnectionState, rec, _controller.Config.CustomMappingEnabled);
+        }
+
+        SyncTrayState();
+        _controller.StateChanged += () => Dispatcher.BeginInvoke(SyncTrayState);
+        _controller.ConnectionChanged += (_, _) => Dispatcher.BeginInvoke(SyncTrayState);
+        _controller.VoicePhaseChanged += _ => Dispatcher.BeginInvoke(SyncTrayState);
+        _controller.NoticeRaised += msg => Dispatcher.BeginInvoke(() =>
+        {
+            if (_mainWindow == null || !_mainWindow.IsVisible || _mainWindow.WindowState == WindowState.Minimized)
+            {
+                bool isErr = msg.Contains("失败") || msg.Contains("故障") || msg.Contains("异常") || msg.Contains("无响应") || msg.Contains("静音");
+                _tray.ShowNotice(msg, isError: isErr);
+            }
         });
 
         _controller.StartBackgroundServices();
@@ -209,6 +222,8 @@ public partial class App : Application
             Assert(win.SelectedBtnTitle.Text == "Netflix", $"Expected Netflix selected, got {win.SelectedBtnTitle.Text}");
             Assert(win.FastPathChip.Visibility == Visibility.Visible, "Expected ETW FastPath chip visible on Netflix");
             Assert(win.PhaseBadgeText.Text == "就绪 · 16 kHz", $"PhaseBadgeText should sync from Link.IsReady, got '{win.PhaseBadgeText.Text}'");
+            Assert(win.HeaderRecordingPill.Visibility == Visibility.Collapsed, "HeaderRecordingPill must stay hidden while idle");
+            Assert(win.LiveLevelTrack.Visibility != Visibility.Visible, "LiveLevelTrack must stay hidden while idle");
 
             // 2. Verify clicking remote button while on Voice/Diag tab switches back to Remote tab
             win.TabVoice.IsChecked = true;
@@ -271,13 +286,16 @@ public partial class App : Application
             Assert(ThemeManager.CurrentTheme == AppThemeMode.Dark, "Theme should switch back to Dark via radio");
             Assert(ctrl.Config.Theme == AppThemeMode.Dark, "Dark theme should persist to config");
 
-            // 6. Verify Mapping toggle visual feedback & persistence
+            // 6. Verify Mapping toggle visual feedback, Tray->MainWindow sync & persistence
             win.ToggleMapping.IsChecked = false;
             FlushDispatcher();
             Assert(!ctrl.Config.CustomMappingEnabled, "CustomMappingEnabled should persist false");
             Assert(win.PanelButtonEditor.Opacity < 0.8, "Editor card should dim when mapping disabled");
-            win.ToggleMapping.IsChecked = true;
+            // Simulate Tray toggling mapping back on via ConfigStore
+            ctrl.ConfigStore.Update(c => c.CustomMappingEnabled = true);
             FlushDispatcher();
+            Assert(win.ToggleMapping.IsChecked == true, "ToggleMapping must re-sync when updated externally (e.g. Tray)");
+            Assert(win.PanelButtonEditor.Opacity > 0.9, "Editor card opacity must restore when mapping re-enabled");
 
             // 7. Verify Sliders & Voice tab settings (including default ShowVoiceHud=false and ShortcutRecorder sequential modifier capture)
             win.TabVoice.IsChecked = true;
@@ -288,6 +306,15 @@ public partial class App : Application
             FlushDispatcher();
             Assert(win.LabelGainValue.Text == "+16 dB" && Math.Abs(ctrl.Config.Voice.GainDb - 16) < 0.01, "Gain slider failed");
             Assert(win.LabelHoldValue.Text == "700 ms" && ctrl.Config.Voice.HoldThresholdMs == 700, "Hold slider failed");
+            Assert(link.NativeHoldThresholdMs == 700, $"HoldThresholdMs should sync to Link.NativeHoldThresholdMs, got {link.NativeHoldThresholdMs}");
+
+            // Verify Backspace in BoxDictationShortcut clears persisted shortcut
+            win.BoxDictationShortcut.RaiseEvent(new System.Windows.Input.KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(win)!, 0, Key.Back)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            });
+            FlushDispatcher();
+            Assert(string.IsNullOrEmpty(ctrl.Config.Voice.Shortcut), $"Backspace should clear Voice.Shortcut, got '{ctrl.Config.Voice.Shortcut}'");
 
             // Test sequential Ctrl -> Shift -> Win -> release commits "Ctrl+Shift+Win" (not truncated at Ctrl+Shift)
             var rec = new ShortcutRecorder();
@@ -448,6 +475,8 @@ public partial class App : Application
     {
         public bool IsConnected => true;
         public bool IsReady => true;
+        public Koda.Core.Interfaces.ConnectionState ConnectionState => Koda.Core.Interfaces.ConnectionState.Connected;
+        public string ConnectionDetail => "Chromecast Remote";
         public VoicePhase Phase => VoicePhase.Idle;
         public ulong ConnectedAddress => 0x3991F5556026;
         public string ConnectedName => "Chromecast Remote";
@@ -457,6 +486,7 @@ public partial class App : Application
         public int BatteryPercent => 86;
         public Koda.Core.Interfaces.EtwFilterHints EtwHints => default;
         public NativeVoiceMode NativeVoiceMode { get; set; }
+        public int NativeHoldThresholdMs { get; set; } = 550;
         public float LinearGain { get; set; }
         public int AutoStopMinutes { get; set; }
         public bool AutoRecoverSilentStream { get; set; }

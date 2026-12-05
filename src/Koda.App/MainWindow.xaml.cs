@@ -93,17 +93,19 @@ public partial class MainWindow : Window
         HeaderBleDot.Fill = Res("OkBrush");
         HeaderRemoteText.Text = "Chromecast Remote";
         HeaderMetaText.Text = "0x011B · 86%";
+        HeaderRecordingPill.Visibility = Visibility.Collapsed;
         DotBle.Fill = Res("OkBrush");
         DotEtw.Fill = Res("OkBrush");
         DotAudio.Fill = Res("OkBrush");
+        PhaseDot.Visibility = Visibility.Collapsed;
         PhaseBadgeText.Text = "就绪 · 16 kHz";
         PhaseBadgeText.Foreground = Res("InkSecondary");
-        double trackW = LiveLevelTrack.ActualWidth > 0 ? LiveLevelTrack.ActualWidth : 108;
-        LiveLevelFill.Width = trackW * 0.42;
+        LiveLevelTrack.Visibility = Visibility.Hidden;
+        LiveLevelFill.Width = 0;
         RemoteCanvas.SetHardwareStatus(connected: true, recording: false);
         MetricOpenMs.Text = "42 ms";
         MetricCloseMs.Text = "68 ms";
-        MetricPeak.Text = "0.74";
+        MetricPeak.Text = "74%";
         MetricHeals.Text = "0";
         DiagAudioText.Text = "VB-CABLE 就绪 (48000Hz 2ch)";
         DiagEtwText.Text = "已绑定 ACL · 4 ms 高精度轮询";
@@ -174,6 +176,7 @@ public partial class MainWindow : Window
         ThemeManager.ThemeChanged += OnThemeChanged;
 
         _controller.StateChanged += OnControllerStateChanged;
+        _controller.ConnectionChanged += OnControllerConnectionChanged;
         _controller.RemoteButtonActivity += OnControllerRemoteButtonActivity;
         _controller.AudioLevelChanged += OnControllerAudioLevelChanged;
         _controller.VoicePhaseChanged += OnControllerVoicePhaseChanged;
@@ -188,6 +191,7 @@ public partial class MainWindow : Window
         ThemeManager.ThemeChanged -= OnThemeChanged;
 
         _controller.StateChanged -= OnControllerStateChanged;
+        _controller.ConnectionChanged -= OnControllerConnectionChanged;
         _controller.RemoteButtonActivity -= OnControllerRemoteButtonActivity;
         _controller.AudioLevelChanged -= OnControllerAudioLevelChanged;
         _controller.VoicePhaseChanged -= OnControllerVoicePhaseChanged;
@@ -196,6 +200,12 @@ public partial class MainWindow : Window
     }
 
     private void OnControllerStateChanged() => Dispatcher.BeginInvoke(RefreshStatusUi);
+    private void OnControllerConnectionChanged(bool connected, string detail) => Dispatcher.BeginInvoke(() =>
+    {
+        RefreshStatusUi();
+        if (!connected && _controller.Link.ConnectionState == ConnectionState.Error && !string.IsNullOrWhiteSpace(detail))
+            ShowNotice($"遥控器连接故障：{detail}");
+    });
     private void OnControllerRemoteButtonActivity(G9N9NButton btn, bool down) => Dispatcher.BeginInvoke(() => RemoteCanvas.SetButtonPressed(btn, down));
     private void OnControllerAudioLevelChanged(float lvl) => Dispatcher.BeginInvoke(() =>
     {
@@ -205,7 +215,7 @@ public partial class MainWindow : Window
     });
     private void OnControllerVoicePhaseChanged(VoicePhase phase) => Dispatcher.BeginInvoke(() => OnVoicePhaseUpdated(phase));
     private void OnControllerNoticeRaised(string msg) => Dispatcher.BeginInvoke(() => ShowNotice(msg));
-    private void OnLogEntryAdded(LogEntry _) => Dispatcher.BeginInvoke(RefreshLogTail);
+    private void OnLogEntryAdded(LogEntry _) => Dispatcher.BeginInvoke(() => RefreshLogTail(force: false));
 
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
@@ -438,6 +448,13 @@ public partial class MainWindow : Window
     {
         _shortcutRecorder.Reset();
         _controller.IsMappingPausedForCapture = false;
+        if (sender == BoxDictationShortcut)
+        {
+            bool prev = _suppressUiEvents;
+            _suppressUiEvents = true;
+            BoxDictationShortcut.Text = _controller.Config.Voice.Shortcut ?? string.Empty;
+            _suppressUiEvents = prev;
+        }
     }
 
     private void OnShortcutBoxPreviewKeyDown(object sender, KeyEventArgs e)
@@ -472,7 +489,8 @@ public partial class MainWindow : Window
             _suppressUiEvents = true;
             box.Text = string.Empty;
             _suppressUiEvents = prev;
-            if (!persistDictation) SaveCurrentButtonBinding(updateParamVisibility: false);
+            if (persistDictation) _controller.ConfigStore.Update(c => c.Voice.Shortcut = string.Empty);
+            else SaveCurrentButtonBinding(updateParamVisibility: false);
             e.Handled = true;
             return;
         }
@@ -642,11 +660,13 @@ public partial class MainWindow : Window
     private void OnVoiceSwitchChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
+        bool showHud = ToggleVoiceHud.IsChecked == true;
         _controller.ConfigStore.Update(c =>
         {
             c.Voice.AutoRecoverSilentStream = ToggleSilentHeal.IsChecked == true;
-            c.ShowVoiceHud = ToggleVoiceHud.IsChecked == true;
+            c.ShowVoiceHud = showHud;
         });
+        if (!showHud) _hud.HideHud();
     }
 
     private void OnSystemSwitchChanged(object sender, RoutedEventArgs e)
@@ -654,7 +674,14 @@ public partial class MainWindow : Window
         if (_suppressUiEvents) return;
         if (sender == ToggleStartup)
         {
-            _controller.ApplyStartupSetting(ToggleStartup.IsChecked == true);
+            bool target = ToggleStartup.IsChecked == true;
+            if (!_controller.ApplyStartupSetting(target))
+            {
+                bool prev = _suppressUiEvents;
+                _suppressUiEvents = true;
+                ToggleStartup.IsChecked = StartupRegistry.IsEnabled();
+                _suppressUiEvents = prev;
+            }
         }
         else if (sender == ToggleTrayClose)
         {
@@ -682,15 +709,15 @@ public partial class MainWindow : Window
         ViewRemote.Visibility = TabRemote.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         ViewVoice.Visibility = TabVoice.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         ViewDiag.Visibility = TabDiag.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewDiag.Visibility == Visibility.Visible && !_mockPreviewMode)
+            RefreshLogTail(force: true);
     }
 
     private void OnVoicePhaseUpdated(VoicePhase phase)
     {
         bool recording = phase is VoicePhase.Opening or VoicePhase.Streaming;
         RemoteCanvas.SetHardwareStatus(_controller.Link.IsReady, recording);
-
-        PhaseBadgeText.Text = FormatPhaseLabel(phase, _controller.Link.IsReady);
-        PhaseBadgeText.Foreground = recording ? Res("AccentBrush") : Res("InkSecondary");
+        UpdateRecordingVisuals(phase, _controller.Link.IsReady);
 
         if (phase == VoicePhase.Streaming && _controller.Config.ShowVoiceHud)
             _hud.ShowListening("聆听中");
@@ -701,33 +728,99 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string FormatPhaseLabel(VoicePhase phase, bool isReady) => phase switch
+    private void UpdateRecordingVisuals(VoicePhase phase, bool connected)
+    {
+        bool recording = phase is VoicePhase.Opening or VoicePhase.Streaming;
+        bool draining = phase == VoicePhase.Draining;
+
+        HeaderRecordingPill.Visibility = recording || draining ? Visibility.Visible : Visibility.Collapsed;
+        HeaderRecordingText.Text = phase switch
+        {
+            VoicePhase.Opening => "开麦中…",
+            VoicePhase.Streaming => "录音中",
+            VoicePhase.Draining => "收尾中…",
+            _ => "录音中"
+        };
+
+        PhaseBadgeText.Text = FormatPhaseLabel(phase, connected, _controller.Link.ConnectionState);
+        PhaseBadgeText.Foreground = recording ? Res("AccentBrush") : Res("InkSecondary");
+        PhaseDot.Visibility = recording ? Visibility.Visible : Visibility.Collapsed;
+        PhaseDot.Fill = Res("AccentBrush");
+        LiveLevelTrack.Visibility = recording || draining ? Visibility.Visible : Visibility.Hidden;
+        if (!recording && !draining) LiveLevelFill.Width = 0;
+    }
+
+    private static string FormatPhaseLabel(VoicePhase phase, bool isReady, ConnectionState connState) => phase switch
     {
         VoicePhase.Opening => "正在开麦…",
         VoicePhase.Streaming => "正在录音",
         VoicePhase.Draining => "收尾中…",
-        _ => isReady ? "就绪 · 16 kHz" : "等待遥控器"
+        _ => isReady
+            ? "就绪 · 16 kHz"
+            : connState switch
+            {
+                ConnectionState.Connecting => "正在连接…",
+                ConnectionState.Error => "连接故障",
+                _ => "未连接"
+            }
     };
+
+    private Brush ConnectionStateBrush(ConnectionState state, bool connected) => connected
+        ? Res("OkBrush")
+        : state switch
+        {
+            ConnectionState.Connecting => Res("WarnBrush"),
+            ConnectionState.Error => Res("ErrBrush"),
+            _ => Res("InkMuted")
+        };
 
     private void RefreshStatusUi()
     {
         bool connected = _controller.Link.IsReady;
+        var connState = _controller.Link.ConnectionState;
         bool recording = _controller.Link.Phase is VoicePhase.Opening or VoicePhase.Streaming;
 
-        HeaderBleDot.Fill = recording ? Res("AccentBrush") : (connected ? Res("OkBrush") : Res("InkMuted"));
-        HeaderRemoteText.Text = connected
-            ? _controller.Link.ConnectedName
-            : (_controller.Config.Remote?.Name ?? "未连接 G9N9N");
+        // Top connection pill strictly reflects BLE connection state: Green=Connected, Yellow=Connecting, Gray=Disconnected, Red=Error
+        Brush connBrush = ConnectionStateBrush(connState, connected);
+        HeaderBleDot.Fill = connBrush;
 
-        var metaParts = new List<string>();
-        if (_controller.Link.ProductVersion is ushort pv) metaParts.Add($"0x{pv:X4}");
-        if (_controller.Link.BatteryPercent >= 0) metaParts.Add($"{_controller.Link.BatteryPercent}%");
-        HeaderMetaText.Text = string.Join(" · ", metaParts);
+        if (connected)
+        {
+            HeaderRemoteText.Text = _controller.Link.ConnectedName;
+            var metaParts = new List<string>();
+            if (_controller.Link.ProductVersion is ushort pv) metaParts.Add($"0x{pv:X4}");
+            if (_controller.Link.BatteryPercent >= 0) metaParts.Add($"{_controller.Link.BatteryPercent}%");
+            HeaderMetaText.Text = string.Join(" · ", metaParts);
+            HeaderStatusPill.ToolTip = $"遥控器已连接 · {_controller.Link.ConnectedName}";
+        }
+        else
+        {
+            HeaderRemoteText.Text = connState switch
+            {
+                ConnectionState.Connecting => "正在连接 G9N9N…",
+                ConnectionState.Error => "连接故障",
+                _ => "未连接 G9N9N"
+            };
+            HeaderMetaText.Text = string.Empty;
+            HeaderStatusPill.ToolTip = string.IsNullOrWhiteSpace(_controller.Link.ConnectionDetail)
+                ? "遥控器未连接，请按遥控器任意键唤醒或点击重连"
+                : _controller.Link.ConnectionDetail;
+        }
 
-        PhaseBadgeText.Text = FormatPhaseLabel(_controller.Link.Phase, connected);
-        PhaseBadgeText.Foreground = recording ? Res("AccentBrush") : Res("InkSecondary");
+        UpdateRecordingVisuals(_controller.Link.Phase, connected);
 
-        DotBle.Fill = connected ? Res("OkBrush") : Res("InkMuted");
+        // Keep global mapping toggle synchronized with Tray menu changes
+        bool mappingEnabled = _controller.Config.CustomMappingEnabled;
+        if (ToggleMapping.IsChecked != mappingEnabled)
+        {
+            bool prev = _suppressUiEvents;
+            _suppressUiEvents = true;
+            ToggleMapping.IsChecked = mappingEnabled;
+            _suppressUiEvents = prev;
+        }
+        ApplyMappingEditorState(mappingEnabled);
+
+        DotBle.Fill = connBrush;
         DotEtw.Fill = _controller.IsEtwBound ? Res("OkBrush") : (_controller.IsEtwRunning ? Res("WarnBrush") : Res("InkMuted"));
         DotAudio.Fill = _controller.AudioHealth == AudioHealthState.Ready ? Res("OkBrush") : Res("ErrBrush");
 
@@ -737,22 +830,32 @@ public partial class MainWindow : Window
         {
             MetricOpenMs.Text = $"{t.OpenLatencyMs} ms";
             MetricCloseMs.Text = $"{t.CloseLatencyMs} ms";
-            MetricPeak.Text = $"{t.PeakLevel:F2}";
+            MetricPeak.Text = $"{t.PeakLevel * 100:F0}%";
         }
         MetricHeals.Text = _controller.SilentHealCount.ToString();
 
         DiagAudioText.Text = _controller.AudioHealthDetail;
+        DiagAudioText.ToolTip = _controller.AudioHealthDetail;
         DiagEtwText.Text = _controller.IsEtwBound
             ? "已绑定 ACL · 4 ms 高精度轮询"
             : (_controller.IsEtwRunning ? "已启动，等待遥控器响应" : "未启动");
+        DiagEtwText.ToolTip = DiagEtwText.Text;
         DiagUsbText.Text = _controller.IsUsbKeyboardReady ? "HIDMaestro USB/IP 就绪" : "SendInput 回退模式";
         DiagFirmwareText.Text = connected
             ? $"FW {_controller.Link.FirmwareRevision ?? "-"} · Rev 0x{_controller.Link.ProductVersion ?? 0:X4} · 电量 {(_controller.Link.BatteryPercent >= 0 ? $"{_controller.Link.BatteryPercent}%" : "-")}"
-            : "等待遥控器连接";
+            : _controller.Link.ConnectionDetail;
+        DiagFirmwareText.ToolTip = DiagFirmwareText.Text;
     }
 
-    private void RefreshLogTail()
+    private void RefreshLogTail(bool force = false)
     {
+        if (!force && ViewDiag != null && ViewDiag.Visibility != Visibility.Visible)
+            return;
+
+        bool stickToBottom = LogTailBox.ExtentHeight <= LogTailBox.ViewportHeight + 4 ||
+                             LogTailBox.VerticalOffset + LogTailBox.ViewportHeight >= LogTailBox.ExtentHeight - 24;
+        double prevOffset = LogTailBox.VerticalOffset;
+
         var entries = KodaLog.Snapshot();
         var sb = new StringBuilder();
         int start = Math.Max(0, entries.Count - 40);
@@ -764,7 +867,8 @@ public partial class MainWindow : Window
               .AppendLine(e.Message);
         }
         LogTailBox.Text = sb.ToString();
-        LogTailBox.ScrollToEnd();
+        if (stickToBottom) LogTailBox.ScrollToEnd();
+        else LogTailBox.ScrollToVerticalOffset(prevOffset);
     }
 
     private void ShowNotice(string message)
@@ -782,10 +886,13 @@ public partial class MainWindow : Window
         finally { BtnReconnect.IsEnabled = true; }
     }
 
-    private void OnRefreshHealthClick(object sender, RoutedEventArgs e)
+    private async void OnRefreshHealthClick(object sender, RoutedEventArgs e)
     {
         _controller.RefreshAudioHealth();
-        ShowNotice($"自检完成：{_controller.AudioHealthDetail}");
+        if (!_controller.Link.IsReady)
+            await _controller.ReconnectNowAsync();
+        RefreshStatusUi();
+        ShowNotice($"自检完成：{_controller.AudioHealthDetail} · {(_controller.Link.IsReady ? "遥控器已连接" : "遥控器未连接")}");
     }
 
     private void OnOpenLogFolderClick(object sender, RoutedEventArgs e)

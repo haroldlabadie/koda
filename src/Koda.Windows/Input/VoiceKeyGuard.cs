@@ -96,7 +96,7 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
                         if (_ownsF5)
                         {
                             long heldMs = Environment.TickCount64 - Volatile.Read(ref _holdStartedTick);
-                            if (heldMs > HardHoldCapMs || (heldMs > StaleHoldTimeoutMs && !isVoiceActive()))
+                            if ((heldMs > HardHoldCapMs && !isVoiceActive()) || (heldMs > StaleHoldTimeoutMs && !isVoiceActive()))
                             {
                                 _ownsF5 = false;
                             }

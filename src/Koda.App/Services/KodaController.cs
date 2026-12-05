@@ -39,9 +39,11 @@ public sealed class KodaController : IDisposable
     private bool _dictationActive;
     private string? _dictationShortcut;
     private DictationTriggerStyle _dictationStyle;
+    private Task _dictationQueue = Task.CompletedTask;
 
     private CancellationTokenSource? _reconnectCts;
     private ulong _probeRound;
+    private int _consecutiveConnectFailures;
     private bool _mappingPausedForCapture;
     private bool _disposed;
 
@@ -156,25 +158,37 @@ public sealed class KodaController : IDisposable
     public async Task ReconnectNowAsync()
     {
         ulong addr = Config.Remote?.BluetoothAddress ?? 0;
-        if (addr == 0)
+        if (addr != 0)
         {
-            var found = await _link.FindPairedRemotesAsync().ConfigureAwait(false);
-            if (found.Count > 0)
+            if (await _link.ConnectAsync(addr).ConfigureAwait(false))
             {
-                await ConnectRemoteAsync(found[0].BluetoothAddress, found[0].Name).ConfigureAwait(false);
+                _consecutiveConnectFailures = 0;
+                return;
             }
-            return;
         }
-        await _link.ConnectAsync(addr).ConfigureAwait(false);
+
+        var found = await _link.FindPairedRemotesAsync().ConfigureAwait(false);
+        if (found.Count > 0)
+        {
+            var preferred = found.FirstOrDefault(r => r.IsConnected);
+            var target = preferred.BluetoothAddress != 0 ? preferred : found[0];
+            await ConnectRemoteAsync(target.BluetoothAddress, target.Name).ConfigureAwait(false);
+        }
+        else
+        {
+            NoticeRaised?.Invoke("未发现已配对的 Chromecast 遥控器，请先在 Windows 蓝牙中配对");
+        }
     }
 
     public void ApplyConfigToServices()
     {
         var cfg = Config;
+        int holdMs = Math.Clamp(cfg.Voice.HoldThresholdMs, 250, 1500);
         _link.NativeVoiceMode = cfg.Voice.NativeVoiceMode;
         _link.LinearGain = AudioProcessor.DbToLinear(cfg.Voice.GainDb);
         _link.AutoStopMinutes = cfg.Voice.AutoStopMinutes;
         _link.AutoRecoverSilentStream = cfg.Voice.AutoRecoverSilentStream;
+        _link.NativeHoldThresholdMs = holdMs;
 
         var smartSet = new HashSet<G9N9NButton>();
         foreach (var b in cfg.Bindings)
@@ -184,18 +198,21 @@ public sealed class KodaController : IDisposable
 
         _fastSnapshot = new FastSmartVoiceSnapshot(
             cfg.CustomMappingEnabled,
-            Math.Clamp(cfg.Voice.HoldThresholdMs, 250, 1500),
+            holdMs,
             smartSet);
 
         StateChanged?.Invoke();
     }
 
-    public void ApplyStartupSetting(bool enabled)
+    public bool ApplyStartupSetting(bool enabled)
     {
         if (StartupRegistry.SetEnabled(enabled))
         {
             _configStore.Update(c => c.LaunchAtStartup = enabled);
+            return true;
         }
+        NoticeRaised?.Invoke("更新开机自启任务失败，请确认已使用管理员权限运行 Koda");
+        return false;
     }
 
     public void ResetBindingsToDefault()
@@ -214,24 +231,28 @@ public sealed class KodaController : IDisposable
                     ulong target = Config.Remote?.BluetoothAddress ?? 0;
                     string? targetName = Config.Remote?.Name;
 
-                    if (target == 0)
+                    if (target == 0 || _consecutiveConnectFailures >= 3)
                     {
                         var paired = await _link.FindPairedRemotesAsync(ct).ConfigureAwait(false);
                         if (paired.Count > 0)
                         {
-                            target = paired[0].BluetoothAddress;
-                            targetName = paired[0].Name;
+                            var preferred = paired.FirstOrDefault(r => r.IsConnected);
+                            var chosen = preferred.BluetoothAddress != 0 ? preferred : paired[0];
+                            target = chosen.BluetoothAddress;
+                            targetName = chosen.Name;
                             _configStore.Update(c => c.Remote = new RemoteRecord
                             {
                                 BluetoothAddress = target,
                                 Name = targetName
                             });
+                            _consecutiveConnectFailures = 0;
                         }
                     }
 
                     if (target != 0)
                     {
-                        await _link.ConnectAsync(target, ct).ConfigureAwait(false);
+                        bool ok = await _link.ConnectAsync(target, ct).ConfigureAwait(false);
+                        _consecutiveConnectFailures = ok ? 0 : _consecutiveConnectFailures + 1;
                     }
                 }
             }
@@ -313,14 +334,14 @@ public sealed class KodaController : IDisposable
             _dictationActive = true;
             _dictationShortcut = shortcut;
             _dictationStyle = voice.TriggerStyle;
+            _keyGuard.BeginShortcutHold(shortcut, isHoldStyle);
+            _dictationQueue = _dictationQueue.ContinueWith(_ =>
+            {
+                if (_disposed) return;
+                if (isHoldStyle) _keyInjector.SendDown(shortcut);
+                else _keyInjector.SendClick(shortcut);
+            }, TaskScheduler.Default);
         }
-
-        _keyGuard.BeginShortcutHold(shortcut, isHoldStyle);
-        _ = Task.Run(() =>
-        {
-            if (isHoldStyle) _keyInjector.SendDown(shortcut);
-            else _keyInjector.SendClick(shortcut);
-        });
     }
 
     private void OnLinkVoiceEnded(VoiceSessionTelemetry? telemetry)
@@ -337,34 +358,36 @@ public sealed class KodaController : IDisposable
         StateChanged?.Invoke();
     }
 
-    private void ReleaseDictationIfHeld()
+    private Task ReleaseDictationIfHeld()
     {
         string? shortcut;
         DictationTriggerStyle style;
+        Task pending;
         lock (_dictationLock)
         {
-            if (!_dictationActive) return;
+            if (!_dictationActive) return _dictationQueue;
             _dictationActive = false;
             shortcut = _dictationShortcut;
             style = _dictationStyle;
             _dictationShortcut = null;
-        }
-
-        _ = Task.Run(() =>
-        {
-            try
+            _dictationQueue = _dictationQueue.ContinueWith(_ =>
             {
-                if (!string.IsNullOrEmpty(shortcut))
+                try
                 {
-                    if (style == DictationTriggerStyle.HoldToTalk) _keyInjector.Release();
-                    else _keyInjector.SendClick(shortcut);
+                    if (!string.IsNullOrEmpty(shortcut))
+                    {
+                        if (style == DictationTriggerStyle.HoldToTalk) _keyInjector.Release();
+                        else _keyInjector.SendClick(shortcut);
+                    }
                 }
-            }
-            finally
-            {
-                _keyGuard.EndShortcutHold();
-            }
-        });
+                finally
+                {
+                    _keyGuard.EndShortcutHold();
+                }
+            }, TaskScheduler.Default);
+            pending = _dictationQueue;
+        }
+        return pending;
     }
 
     /// <summary>
@@ -550,7 +573,7 @@ public sealed class KodaController : IDisposable
         try { _reconnectCts?.Cancel(); } catch { }
         _reconnectCts?.Dispose();
         _gestures.Reset();
-        ReleaseDictationIfHeld();
+        try { ReleaseDictationIfHeld().Wait(250); } catch { }
         Win32InputSender.ReleaseAllHeldKeys();
         _keyGuard.Dispose();
         _etw.Dispose();

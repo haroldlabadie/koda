@@ -48,12 +48,14 @@
                                Foreground="{DynamicResource InkPrimary}"
                                VerticalAlignment="Center" />
                     <TextBlock Text="·" Margin="10,0" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" />
-                    <Border Background="{DynamicResource BgSurface}"
+                    <Border x:Name="HeaderStatusPill"
+                            Background="{DynamicResource BgSurface}"
                             BorderBrush="{DynamicResource BorderHairline}"
                             BorderThickness="1"
                             CornerRadius="12"
                             Padding="10,4"
-                            WindowChrome.IsHitTestVisibleInChrome="True">
+                            WindowChrome.IsHitTestVisibleInChrome="True"
+                            ToolTip="遥控器连接状态">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse x:Name="HeaderBleDot" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,7,0" />
                             <TextBlock x:Name="HeaderRemoteText" Text="未连接 G9N9N"
@@ -61,6 +63,22 @@
                             <TextBlock x:Name="HeaderMetaText" Text=""
                                        FontFamily="{StaticResource MonoFont}" FontSize="11"
                                        Foreground="{DynamicResource InkMuted}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="HeaderRecordingPill"
+                            Visibility="Collapsed"
+                            Background="{DynamicResource AccentDimBrush}"
+                            BorderBrush="{DynamicResource AccentBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="9,3.5"
+                            Margin="8,0,0,0"
+                            ToolTip="正在采集遥控器语音">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,6,0" />
+                            <TextBlock x:Name="HeaderRecordingText" Text="录音中"
+                                       FontSize="11" FontWeight="Medium"
+                                       Foreground="{DynamicResource AccentChipInk}" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -146,12 +164,15 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="PhaseBadgeText" Grid.Column="0" Text="等待遥控器"
-                                           FontFamily="{StaticResource MonoFont}" FontSize="11"
-                                           Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse x:Name="PhaseDot" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" Visibility="Collapsed" />
+                                    <TextBlock x:Name="PhaseBadgeText" Text="等待遥控器"
+                                               FontFamily="{StaticResource MonoFont}" FontSize="11"
+                                               Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
+                                </StackPanel>
                                 <Border x:Name="LiveLevelTrack" Grid.Column="1" Height="4" CornerRadius="2"
                                         Background="{DynamicResource BgElevated}" Margin="12,0"
-                                        VerticalAlignment="Center" ClipToBounds="True">
+                                        VerticalAlignment="Center" ClipToBounds="True" Visibility="Hidden">
                                     <Border x:Name="LiveLevelFill" HorizontalAlignment="Left" Width="0" CornerRadius="2" Background="{DynamicResource AccentBrush}" />
                                 </Border>
                                 <Button Grid.Column="2" x:Name="BtnReconnect" Content="重连" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Click="OnReconnectClick" />
@@ -164,15 +185,15 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" ToolTip="遥控器蓝牙连接状态（绿=已连接，黄=连接中，灰=未连接，红=异常）">
                                     <Ellipse x:Name="DotBle" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
                                     <TextBlock Text="BLE" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="低延迟按键捕获状态（4ms BthPort ETW）">
                                     <Ellipse x:Name="DotEtw" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
                                     <TextBlock Text="ETW 4ms" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="VB-CABLE 虚拟麦克风通道状态">
                                     <Ellipse x:Name="DotAudio" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
                                     <TextBlock Text="VB-CABLE" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
@@ -215,8 +236,8 @@
                                                FontSize="12" Foreground="{DynamicResource InkMuted}" Margin="0,5,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
 
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                                    <TextBlock Text="启用映射" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" ToolTip="控制全部自定义按键映射（不影响物理语音键）">
+                                    <TextBlock Text="全局按键映射" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" />
                                     <CheckBox x:Name="ToggleMapping" Style="{StaticResource PillToggle}" IsChecked="True" Checked="OnMappingToggleChanged" Unchecked="OnMappingToggleChanged" />
                                 </StackPanel>
                             </Grid>
@@ -357,7 +378,7 @@
                                         <TextBlock Text="听写快捷键" Style="{StaticResource FieldLabel}" />
                                         <TextBox x:Name="BoxDictationShortcut" Grid.Column="1" Style="{StaticResource StudioTextBox}"
                                                  ctrl:TextBoxAssist.Placeholder="点击此处按住组合键（如 Ctrl+Shift+Win）松手录入，Backspace 清空"
-                                                 ToolTip="点击输入框，按住目标组合键（如 Ctrl+Shift+Win）松手即可录入，或点右侧听写目标恢复预设"
+                                                 ToolTip="点击输入框，按住目标组合键（如 Ctrl+Shift+Win）松手即可录入，按 Backspace 清空，或在上方切换听写目标自动填充预设"
                                                  PreviewKeyDown="OnDictationShortcutKeyDown" PreviewKeyUp="OnDictationShortcutKeyUp"
                                                  TextChanged="OnDictationShortcutTextChanged"
                                                  GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
@@ -502,20 +523,36 @@
                             <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="20" Margin="0,0,0,16">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,10">
-                                        <TextBlock Text="音频管线 (VB-CABLE)" Style="{StaticResource FieldLabel}" />
-                                        <TextBlock x:Name="DiagAudioText" Text="检测中…" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" />
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="音频管线 (VB-CABLE)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="DiagAudioText" Grid.Column="1" Text="检测中…" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
-                                        <TextBlock Text="低延迟按键捕获 (BthPort ETW)" Style="{StaticResource FieldLabel}" />
-                                        <TextBlock x:Name="DiagEtwText" Text="未启动" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" />
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="低延迟按键捕获 (BthPort ETW)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="DiagEtwText" Grid.Column="1" Text="未启动" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
-                                        <TextBlock Text="虚拟按键驱动 (USB/IP)" Style="{StaticResource FieldLabel}" />
-                                        <TextBlock x:Name="DiagUsbText" Text="就绪" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" />
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="虚拟按键驱动 (USB/IP)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="DiagUsbText" Grid.Column="1" Text="就绪" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid>
-                                        <TextBlock Text="固件与供电" Style="{StaticResource FieldLabel}" />
-                                        <TextBlock x:Name="DiagFirmwareText" Text="等待连接" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" />
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="固件与供电" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="DiagFirmwareText" Grid.Column="1" Text="等待连接" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -574,7 +611,7 @@
                             BorderBrush="{DynamicResource AccentBrush}"
                             BorderThickness="0,1,0,0"
                             Padding="20,9">
-                        <TextBlock x:Name="NoticeText" FontSize="12" Foreground="{DynamicResource InkPrimary}" />
+                        <TextBlock x:Name="NoticeText" FontSize="12" Foreground="{DynamicResource InkPrimary}" TextWrapping="Wrap" />
                     </Border>
                 </Grid>
             </Grid>

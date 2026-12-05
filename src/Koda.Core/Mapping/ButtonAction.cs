@@ -212,7 +212,7 @@ public static class ActionCatalog
 
         new(ActionKind.CustomShortcut, ActionCategory.Custom, "自定义快捷键"),
         new(ActionKind.TextSnippet, ActionCategory.Custom, "输入文本片段"),
-        new(ActionKind.OpenUrl, ActionCategory.Custom, "打开链接 / 协议")
+        new(ActionKind.OpenUrl, ActionCategory.Custom, "打开网页链接 (http/https)")
     ];
 
     private static readonly Dictionary<ActionKind, ActionDescriptor> ByKind = All.ToDictionary(d => d.Kind);

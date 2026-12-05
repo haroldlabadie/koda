@@ -132,6 +132,24 @@ public sealed class EtwAndControllerTests
         }
     }
 
+    [Fact]
+    public void NativeSmartToggleState_RespectsCustomHoldThreshold()
+    {
+        var state = new NativeSmartToggleState();
+
+        // With 750ms threshold, releasing at 620ms still counts as a short tap (hands-free reopen)
+        state.BeginPhysicalPress(1000);
+        Assert.True(state.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, nowMs: 1620, is011BFirmware: true, out _, holdThresholdMs: 750));
+        Assert.True(state.TryEnterHandsFree());
+        Assert.True(state.IsHandsFree);
+
+        // With 400ms threshold, releasing at 460ms counts as hold-to-talk (stops immediately)
+        state.Reset();
+        state.BeginPhysicalPress(2000);
+        Assert.False(state.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, nowMs: 2460, is011BFirmware: true, out _, holdThresholdMs: 400));
+        Assert.False(state.IsHandsFree);
+    }
+
     private sealed class FakeAudioSink : IAudioSink
     {
         public bool IsPlaying => false;
@@ -159,6 +177,8 @@ public sealed class EtwAndControllerTests
         public int StopCalls { get; private set; }
         public bool IsConnected => true;
         public bool IsReady => true;
+        public ConnectionState ConnectionState => ConnectionState.Connected;
+        public string ConnectionDetail => "Chromecast Remote";
         public VoicePhase Phase { get; private set; } = VoicePhase.Idle;
         public ulong ConnectedAddress => 0x112233445566UL;
         public string ConnectedName => "Chromecast Remote";
@@ -168,6 +188,7 @@ public sealed class EtwAndControllerTests
         public int BatteryPercent => 90;
         public EtwFilterHints EtwHints => new(0x0020, 0x0050, []);
         public NativeVoiceMode NativeVoiceMode { get; set; } = NativeVoiceMode.SmartToggle;
+        public int NativeHoldThresholdMs { get; set; } = 550;
         public float LinearGain { get; set; } = 3.16f;
         public int AutoStopMinutes { get; set; } = 5;
         public bool AutoRecoverSilentStream { get; set; } = true;

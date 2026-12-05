@@ -1,8 +1,10 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Forms;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Koda.Core.Interfaces;
 using Brush = System.Windows.Media.Brush;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
@@ -10,7 +12,7 @@ namespace Koda.App.Windows;
 
 public partial class TrayMenuWindow : Window
 {
-    private bool _connected;
+    private ConnectionState _connectionState = ConnectionState.Disconnected;
     private bool _recording;
     private bool _mappingEnabled = true;
 
@@ -25,6 +27,15 @@ public partial class TrayMenuWindow : Window
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const int MDT_EFFECTIVE_DPI = 0;
+
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
     {
@@ -38,26 +49,34 @@ public partial class TrayMenuWindow : Window
         RefreshVisuals();
     }
 
-    public void UpdateState(bool connected, bool recording, bool mappingEnabled)
+    public void UpdateState(ConnectionState connectionState, bool recording, bool mappingEnabled)
     {
-        _connected = connected;
+        _connectionState = connectionState;
         _recording = recording;
         _mappingEnabled = mappingEnabled;
         RefreshVisuals();
     }
+
+    public void UpdateState(bool connected, bool recording, bool mappingEnabled) =>
+        UpdateState(connected ? ConnectionState.Connected : ConnectionState.Disconnected, recording, mappingEnabled);
 
     public void ShowAtCursor()
     {
         RefreshVisuals();
         UpdateLayout();
 
-        // Measure before showing so positioning stays within monitor work area
+        GetCursorPos(out var pt);
         double dpiX = 1.0, dpiY = 1.0;
-        var source = PresentationSource.FromVisual(this);
-        if (source?.CompositionTarget != null)
+        IntPtr monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if (monitor != IntPtr.Zero && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out uint dx, out uint dy) == 0 && dx > 0 && dy > 0)
         {
-            dpiX = source.CompositionTarget.TransformToDevice.M11;
-            dpiY = source.CompositionTarget.TransformToDevice.M22;
+            dpiX = dx / 96.0;
+            dpiY = dy / 96.0;
+        }
+        else if (PresentationSource.FromVisual(this)?.CompositionTarget is { } selfTarget)
+        {
+            dpiX = selfTarget.TransformToDevice.M11;
+            dpiY = selfTarget.TransformToDevice.M22;
         }
         else if (System.Windows.Application.Current?.MainWindow is { } mw &&
                  PresentationSource.FromVisual(mw)?.CompositionTarget is { } target)
@@ -66,13 +85,18 @@ public partial class TrayMenuWindow : Window
             dpiY = target.TransformToDevice.M22;
         }
 
-        GetCursorPos(out var pt);
+        var screenWorkPx = Screen.FromPoint(new System.Drawing.Point(pt.X, pt.Y)).WorkingArea;
+        var work = new Rect(
+            screenWorkPx.Left / dpiX,
+            screenWorkPx.Top / dpiY,
+            screenWorkPx.Width / dpiX,
+            screenWorkPx.Height / dpiY);
+
         double cursorX = pt.X / dpiX;
         double cursorY = pt.Y / dpiY;
 
         double menuW = ActualWidth > 0 ? ActualWidth : 228;
         double menuH = ActualHeight > 0 ? ActualHeight : 230;
-        var work = SystemParameters.WorkArea;
 
         double left = cursorX - menuW + 14;
         double top = cursorY - menuH + 6;
@@ -91,8 +115,28 @@ public partial class TrayMenuWindow : Window
 
     private void RefreshVisuals()
     {
-        StatusDot.Fill = _recording ? Res("AccentBrush") : (_connected ? Res("OkBrush") : Res("InkMuted"));
-        StatusLabel.Text = _recording ? "正在录音 · 16 kHz" : (_connected ? "已连接 G9N9N" : "等待遥控器连接");
+        if (_recording)
+        {
+            StatusDot.Fill = Res("AccentBrush");
+            StatusLabel.Text = "正在录音 · 16 kHz";
+        }
+        else
+        {
+            StatusDot.Fill = _connectionState switch
+            {
+                ConnectionState.Connected => Res("OkBrush"),
+                ConnectionState.Connecting => Res("WarnBrush"),
+                ConnectionState.Error => Res("ErrBrush"),
+                _ => Res("InkMuted")
+            };
+            StatusLabel.Text = _connectionState switch
+            {
+                ConnectionState.Connected => "已连接 G9N9N",
+                ConnectionState.Connecting => "正在连接 G9N9N…",
+                ConnectionState.Error => "遥控器连接故障",
+                _ => "未连接 G9N9N"
+            };
+        }
 
         if (_mappingEnabled)
         {
