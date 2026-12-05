@@ -1,0 +1,1185 @@
+using System.Buffers;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text;
+using System.Threading.Channels;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.GenericAttributeProfile;
+using Windows.Devices.Enumeration;
+using Windows.Security.Cryptography;
+using Koda.Core.Audio;
+using Koda.Core.Diagnostics;
+using Koda.Core.Interfaces;
+using Koda.Core.Protocol;
+using Koda.Windows.Audio;
+using Koda.Windows.Timing;
+
+namespace Koda.Windows.Bluetooth;
+
+/// <summary>
+/// Dedicated WinRT BLE ATVV transport for Chromecast with Google TV Voice Remote (G9N9N).
+/// Built specifically for the 0x011B Zhuhai Jieli firmware quirks:
+/// - Immediate MIC_OPEN write inside the ~15 ms post-HID radio wake window
+/// - Concurrent WASAPI playback start + immediate endpoint volume/mute guard
+/// - 54-second proactive audio window renewal across the ~60 s firmware cutoff
+/// - Native Assistant button SmartToggle &amp; 0x011B delayed-tap / fast hold-to-talk release
+/// - Silent-stream watchdog &amp; automatic in-session mic recovery ("音量过小" defense)
+/// </summary>
+public sealed class G9N9NBluetoothLink : IG9N9NLink
+{
+    private static readonly Guid DeviceInfoServiceUuid = new("0000180A-0000-1000-8000-00805F9B34FB");
+    private static readonly Guid BatteryServiceUuid = new("0000180F-0000-1000-8000-00805F9B34FB");
+    private static readonly Guid BatteryLevelUuid = new("00002A19-0000-1000-8000-00805F9B34FB");
+    private static readonly Guid HidServiceUuid = new("00001812-0000-1000-8000-00805F9B34FB");
+    private static readonly Guid FirmwareRevUuid = new("00002A26-0000-1000-8000-00805F9B34FB");
+    private static readonly Guid ManufacturerUuid = new("00002A29-0000-1000-8000-00805F9B34FB");
+    private static readonly Guid PnpIdUuid = new("00002A50-0000-1000-8000-00805F9B34FB");
+
+    private const ushort ZhuhaiJieli011B = 0x011B;
+    private const long RenewalWindowMs = 54_000;
+    private const long RenewalTimeoutMs = 3_000;
+    private const int RenewalGapMs = 24;
+    private const long HoldReleaseSilenceMs = 100;
+    private const long NoPacketTimeoutMs = 4_000;
+    private const long SilentHealCheckDelayMs = 1_100;
+    private const long PureZeroHealDelayMs = 1_450;
+    private const float PureZeroThreshold = 0.0005f;
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromMilliseconds(2_500);
+    private static readonly TimeSpan AudioStartTimeout = TimeSpan.FromMilliseconds(2_500);
+
+    private enum WorkKind { Audio, Sync, Reset, Flush }
+
+    private readonly record struct AudioWork(
+        WorkKind Kind,
+        int AudioGen,
+        byte[]? Pooled,
+        int Length,
+        int FrameSize,
+        float Gain,
+        short Predictor,
+        byte StepIndex,
+        ushort FrameNumber,
+        TaskCompletionSource<bool>? Completion);
+
+    private readonly IAudioSink _audioSink;
+    private readonly ImaAdpcmDecoder _decoder = new();
+    private readonly AudioProcessor _processor = new();
+    private readonly AtvvFrameAccumulator _accumulator = new();
+    private readonly NativeSmartToggleState _nativeToggle = new();
+    private readonly Channel<AudioWork> _audioChannel = Channel.CreateBounded<AudioWork>(
+        new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
+    private readonly Task _audioWorker;
+    private readonly object _lock = new();
+    private short[] _pcmScratch = new short[1024];
+
+    private BluetoothLEDevice? _device;
+    private GattSession? _gattSession;
+    private GattDeviceService? _atvvService;
+    private GattCharacteristic? _txChar;
+    private GattCharacteristic? _audioChar;
+    private GattCharacteristic? _controlChar;
+    private GattCharacteristic? _batteryChar;
+    private CancellationTokenSource? _connCts;
+
+    private AtvvCapabilities? _caps;
+    private int _frameSize = 120;
+    private volatile VoicePhase _phase = VoicePhase.Idle;
+    private int _connGen;
+    private int _sessionGen;
+    private int _audioGen;
+    private int _disposed;
+
+    private TaskCompletionSource<AtvvCapabilities?>? _capsTcs;
+    private TaskCompletionSource<bool>? _audioStartTcs;
+    private TaskCompletionSource<bool>? _audioStopTcs;
+    private Timer? _watchdogTimer;
+
+    // Session metrics & self-heal state
+    private byte? _sessionId;
+    private bool _voiceStartedEmitted;
+    private bool _cancelOpenPending;
+    private bool _remoteHoldToTalk;
+    private bool _awaitingRenewal;
+    private long _renewalSentTick;
+    private int _renewalCount;
+    private bool _silentHealAttempted;
+    private bool _awaitingSilentHeal;
+    private bool _hadSilenceWarning;
+    private DateTime _sessionStartedAt;
+    private long _sessionOpenStartTick;
+    private long _sessionOpenLatencyMs;
+    private long _streamingStartedTick;
+    private long _windowStartedTick;
+    private long _lastPacketTick;
+    private long _packetCount;
+    private float _peakSessionLevel;
+    private string _triggerSource = "Host";
+
+    public bool IsConnected => _device is { ConnectionStatus: BluetoothConnectionStatus.Connected };
+    public bool IsReady { get; private set; }
+    public VoicePhase Phase => _phase;
+    public ulong ConnectedAddress => _device?.BluetoothAddress ?? 0;
+    public string ConnectedName => _device?.Name ?? string.Empty;
+    public ushort? ProductVersion { get; private set; }
+    public string? FirmwareRevision { get; private set; }
+    public string? Manufacturer { get; private set; }
+    public int BatteryPercent { get; private set; } = -1;
+    public EtwFilterHints EtwHints { get; private set; }
+
+    public NativeVoiceMode NativeVoiceMode { get; set; } = NativeVoiceMode.SmartToggle;
+    public float LinearGain { get; set; } = AudioProcessor.DbToLinear(10.0);
+    public int AutoStopMinutes { get; set; } = 5;
+    public bool AutoRecoverSilentStream { get; set; } = true;
+
+    public event Action<bool, string>? ConnectionChanged;
+    public event Action<VoicePhase>? PhaseChanged;
+    public event Action<float>? AudioLevelChanged;
+    public event Action? VoiceStarted;
+    public event Action<VoiceSessionTelemetry?>? VoiceEnded;
+    public event Action<string>? DiagnosticNotice;
+    public event Action? DeviceInfoUpdated;
+
+    private bool Is011B => ProductVersion == ZhuhaiJieli011B;
+    private ushort AtvvVersion => _caps?.Version ?? 0x0100;
+    private byte SelectedCodec => _caps?.SelectedCodec ?? AtvvProtocol.CodecAdpcm16k;
+
+    public G9N9NBluetoothLink(IAudioSink audioSink)
+    {
+        _audioSink = audioSink;
+        if (_audioSink is VbCableAudioSink vb)
+        {
+            vb.PlaybackRecoveryFailed += reason =>
+            {
+                DiagnosticNotice?.Invoke($"音频输出中断: {reason}");
+                _ = StopVoiceAsync();
+            };
+        }
+        _audioWorker = Task.Run(RunAudioWorkerAsync);
+    }
+
+    public async Task<IReadOnlyList<DiscoveredRemote>> FindPairedRemotesAsync(CancellationToken ct = default)
+    {
+        var list = new List<DiscoveredRemote>();
+        try
+        {
+            var infos = await DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true)).AsTask(ct).ConfigureAwait(false);
+            foreach (var info in infos)
+            {
+                if (!G9N9NProtocol.IsG9N9NName(info.Name)) continue;
+                using var dev = await BluetoothLEDevice.FromIdAsync(info.Id).AsTask(ct).ConfigureAwait(false);
+                if (dev == null) continue;
+                list.Add(new DiscoveredRemote(
+                    dev.BluetoothAddress,
+                    info.Name,
+                    IsPaired: true,
+                    IsConnected: dev.ConnectionStatus == BluetoothConnectionStatus.Connected,
+                    Rssi: null));
+            }
+        }
+        catch (Exception ex)
+        {
+            KodaLog.Warn("BLE", $"Paired device scan failed: {ex.Message}");
+        }
+        return list;
+    }
+
+    public async Task<bool> ConnectAsync(ulong bluetoothAddress, CancellationToken ct = default)
+    {
+        int gen;
+        CancellationToken connToken;
+        await DisconnectAsync().ConfigureAwait(false);
+
+        lock (_lock)
+        {
+            gen = ++_connGen;
+            _connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connToken = _connCts.Token;
+        }
+
+        try
+        {
+            var device = await BluetoothLEDevice.FromBluetoothAddressAsync(bluetoothAddress).AsTask(connToken).ConfigureAwait(false);
+            if (device == null)
+            {
+                ConnectionChanged?.Invoke(false, "未找到蓝牙遥控器");
+                return false;
+            }
+
+            GattSession? session = null;
+            try
+            {
+                session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId).AsTask(connToken).ConfigureAwait(false);
+                session.MaintainConnection = true;
+            }
+            catch (Exception ex)
+            {
+                KodaLog.Info("BLE", $"GattSession.MaintainConnection skipped: {ex.Message}");
+            }
+
+            var svcResult = await device.GetGattServicesForUuidAsync(AtvvProtocol.ServiceUuid, BluetoothCacheMode.Uncached).AsTask(connToken).ConfigureAwait(false);
+            if (svcResult.Status != GattCommunicationStatus.Success || svcResult.Services.Count == 0)
+            {
+                session?.Dispose();
+                device.Dispose();
+                ConnectionChanged?.Invoke(false, "遥控器未响应 ATVV 语音服务（请按任意键唤醒）");
+                return false;
+            }
+
+            var service = svcResult.Services[0];
+            var tx = await GetCharAsync(service, AtvvProtocol.TxUuid, connToken).ConfigureAwait(false);
+            var audio = await GetCharAsync(service, AtvvProtocol.AudioUuid, connToken).ConfigureAwait(false);
+            var ctrl = await GetCharAsync(service, AtvvProtocol.ControlUuid, connToken).ConfigureAwait(false);
+
+            if (tx == null || audio == null || ctrl == null)
+            {
+                service.Dispose();
+                session?.Dispose();
+                device.Dispose();
+                ConnectionChanged?.Invoke(false, "ATVV 特征值不完整");
+                return false;
+            }
+
+            var capsTcs = new TaskCompletionSource<AtvvCapabilities?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_lock)
+            {
+                if (gen != _connGen) { service.Dispose(); session?.Dispose(); device.Dispose(); return false; }
+                _device = device;
+                _gattSession = session;
+                _atvvService = service;
+                _txChar = tx;
+                _audioChar = audio;
+                _controlChar = ctrl;
+                _capsTcs = capsTcs;
+            }
+
+            device.ConnectionStatusChanged += OnConnectionStatusChanged;
+            audio.ValueChanged += OnAudioNotification;
+            ctrl.ValueChanged += OnControlNotification;
+
+            var aSub = await audio.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask(connToken).ConfigureAwait(false);
+            var cSub = await ctrl.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask(connToken).ConfigureAwait(false);
+            if (aSub != GattCommunicationStatus.Success || cSub != GattCommunicationStatus.Success)
+            {
+                await DisconnectAsync().ConfigureAwait(false);
+                ConnectionChanged?.Invoke(false, "订阅语音通知失败");
+                return false;
+            }
+
+            var capWrite = await WriteTxAsync(tx, AtvvProtocol.BuildGetCapabilities(), WriteTimeout, connToken).ConfigureAwait(false);
+            if (capWrite != GattCommunicationStatus.Success)
+            {
+                await DisconnectAsync().ConfigureAwait(false);
+                ConnectionChanged?.Invoke(false, "ATVV 能力协商发送失败");
+                return false;
+            }
+
+            var completed = await Task.WhenAny(capsTcs.Task, Task.Delay(3000, connToken)).ConfigureAwait(false);
+            var caps = completed == capsTcs.Task ? capsTcs.Task.Result : null;
+            if (caps == null)
+            {
+                await DisconnectAsync().ConfigureAwait(false);
+                ConnectionChanged?.Invoke(false, "ATVV 能力协商超时");
+                return false;
+            }
+
+            var hints = await DiscoverEtwHintsAsync(device, service, tx.AttributeHandle, audio.AttributeHandle, ctrl.AttributeHandle).ConfigureAwait(false);
+
+            lock (_lock)
+            {
+                if (gen != _connGen) return false;
+                _caps = caps;
+                _frameSize = caps.FrameSize;
+                EtwHints = hints;
+                IsReady = true;
+            }
+
+            KodaLog.Info("BLE", $"Connected '{device.Name}' (0x{bluetoothAddress:X12}), frame={_frameSize}B, ATVV=0x{caps.Version:X4}");
+            ConnectionChanged?.Invoke(true, device.Name);
+            _ = LoadHardwareAndBatteryAsync(device, gen, connToken);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            KodaLog.Error("BLE", $"Connect failed for 0x{bluetoothAddress:X12}", ex);
+            await DisconnectAsync().ConfigureAwait(false);
+            ConnectionChanged?.Invoke(false, $"连接异常: {ex.Message}");
+            return false;
+        }
+    }
+
+    public Task DisconnectAsync()
+    {
+        bool hadDevice;
+        string name;
+        lock (_lock)
+        {
+            hadDevice = _device != null || IsReady;
+            name = _device?.Name ?? string.Empty;
+            _connGen++;
+            _sessionGen++;
+            _audioGen++;
+            IsReady = false;
+            SetPhaseLocked(VoicePhase.Idle);
+            _watchdogTimer?.Dispose(); _watchdogTimer = null;
+            _nativeToggle.Reset();
+
+            try { _connCts?.Cancel(); } catch { }
+            _connCts?.Dispose(); _connCts = null;
+
+            if (_audioChar != null) _audioChar.ValueChanged -= OnAudioNotification;
+            if (_controlChar != null) _controlChar.ValueChanged -= OnControlNotification;
+            if (_batteryChar != null) _batteryChar.ValueChanged -= OnBatteryNotification;
+            if (_device != null) _device.ConnectionStatusChanged -= OnConnectionStatusChanged;
+
+            try { _atvvService?.Dispose(); } catch { }
+            try { _gattSession?.Dispose(); } catch { }
+            try { _device?.Dispose(); } catch { }
+
+            _atvvService = null;
+            _gattSession = null;
+            _device = null;
+            _txChar = null;
+            _audioChar = null;
+            _controlChar = null;
+            _batteryChar = null;
+            _caps = null;
+            _audioStartTcs?.TrySetResult(false);
+            _audioStopTcs?.TrySetResult(true);
+            _capsTcs?.TrySetResult(null);
+        }
+
+        _audioSink.Stop();
+        if (hadDevice) ConnectionChanged?.Invoke(false, name);
+        return Task.CompletedTask;
+    }
+
+    public async Task ProbeGattMarkerAsync(Guid marker, CancellationToken ct = default)
+    {
+        BluetoothLEDevice? dev;
+        int gen;
+        lock (_lock) { dev = _device; gen = _connGen; }
+        if (dev == null) return;
+
+        try
+        {
+            await Task.Delay(120, ct).ConfigureAwait(false);
+            if (gen != _connGen) return;
+            var res = await dev.GetGattServicesForUuidAsync(marker, BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
+            foreach (var s in res.Services) s.Dispose();
+            if (res.Status != GattCommunicationStatus.Success && gen == _connGen)
+            {
+                await Task.Delay(220, ct).ConfigureAwait(false);
+                var retry = await dev.GetGattServicesForUuidAsync(marker, BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
+                foreach (var s in retry.Services) s.Dispose();
+            }
+        }
+        catch { }
+    }
+
+    public async Task<bool> StartVoiceAsync(string triggerSource = "Host")
+    {
+        GattCharacteristic? tx;
+        ushort version;
+        byte codec;
+        int connGen, sessGen, audioGen;
+        TaskCompletionSource<bool> startTcs;
+        CancellationToken connToken;
+
+        lock (_lock)
+        {
+            if (_phase != VoicePhase.Idle || !IsReady || _txChar == null)
+                return false;
+
+            tx = _txChar;
+            version = AtvvVersion;
+            codec = SelectedCodec;
+            connGen = _connGen;
+            sessGen = ++_sessionGen;
+            audioGen = ++_audioGen;
+            connToken = _connCts?.Token ?? CancellationToken.None;
+
+            _audioSink.Prepare();
+            _accumulator.Reset();
+            EnqueueAudio(new AudioWork(WorkKind.Reset, audioGen, null, 0, 0, 0, 0, 0, 0, null));
+
+            SetPhaseLocked(VoicePhase.Opening);
+            _remoteHoldToTalk = false;
+            _cancelOpenPending = false;
+            _voiceStartedEmitted = false;
+            _awaitingRenewal = false;
+            _renewalCount = 0;
+            _silentHealAttempted = false;
+            _awaitingSilentHeal = false;
+            _hadSilenceWarning = false;
+            _packetCount = 0;
+            _peakSessionLevel = 0;
+            _triggerSource = triggerSource;
+            _sessionStartedAt = DateTime.Now;
+            _sessionOpenStartTick = Environment.TickCount64;
+            _audioStartTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            startTcs = _audioStartTcs;
+        }
+
+        // Fire MIC_OPEN immediately — hits the ~15 ms post-HID BLE radio wake window
+        byte[] micOpenPayload = AtvvProtocol.BuildMicOpen(version, codec);
+        var writeTask = WriteTxAsync(tx, micOpenPayload, WriteTimeout, connToken);
+        var audioStartTask = Task.Run(() => _audioSink.Start(preservePreparedBuffer: true));
+
+        var writeStatus = await writeTask.ConfigureAwait(false);
+        bool audioReady = await audioStartTask.ConfigureAwait(false);
+
+        if (writeStatus != GattCommunicationStatus.Success || !audioReady)
+        {
+            KodaLog.Warn("BLE", $"StartVoice aborted: gatt={writeStatus}, audioReady={audioReady}");
+            await AbortOpeningAsync(connGen, sessGen).ConfigureAwait(false);
+            if (!audioReady) DiagnosticNotice?.Invoke("VB-CABLE 音频输出未就绪");
+            return false;
+        }
+
+        var waited = await Task.WhenAny(startTcs.Task, Task.Delay(AudioStartTimeout, connToken)).ConfigureAwait(false);
+        bool started = waited == startTcs.Task && startTcs.Task.Result;
+        if (!started)
+        {
+            KodaLog.Warn("BLE", "Timed out waiting for ATVV AUDIO_START");
+            await AbortOpeningAsync(connGen, sessGen).ConfigureAwait(false);
+            return false;
+        }
+
+        return true;
+    }
+
+    public async Task<bool> StopVoiceAsync(bool skipRemoteCloseWait = false)
+    {
+        GattCharacteristic? tx;
+        byte sessionId;
+        ushort version;
+        int connGen, sessGen, audioGen, frameSize;
+        float gain;
+        TaskCompletionSource<bool> stopTcs;
+        long closeStart = Environment.TickCount64;
+
+        lock (_lock)
+        {
+            if (_phase == VoicePhase.Idle) return false;
+            if (_phase == VoicePhase.Opening)
+            {
+                _cancelOpenPending = true;
+                return true;
+            }
+            if (_phase == VoicePhase.Draining) return true;
+
+            SetPhaseLocked(VoicePhase.Draining);
+            _watchdogTimer?.Dispose(); _watchdogTimer = null;
+            _nativeToggle.Reset();
+            tx = _txChar;
+            sessionId = _sessionId ?? 0;
+            version = AtvvVersion;
+            connGen = _connGen;
+            sessGen = _sessionGen;
+            audioGen = _audioGen;
+            frameSize = _frameSize;
+            gain = LinearGain;
+            _audioStopTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            stopTcs = _audioStopTcs;
+        }
+
+        if (tx != null)
+        {
+            byte[] closePayload = AtvvProtocol.BuildMicClose(sessionId, version);
+            _ = WriteTxAsync(tx, closePayload, TimeSpan.FromMilliseconds(1200), CancellationToken.None);
+            if (!skipRemoteCloseWait)
+            {
+                await Task.WhenAny(stopTcs.Task, HighResolutionDelay.DelayAsync(150)).ConfigureAwait(false);
+            }
+        }
+
+        await FlushAudioWorkerAsync(audioGen, frameSize, gain).ConfigureAwait(false);
+        await _audioSink.DrainAsync(maxTimeoutMs: 180).ConfigureAwait(false);
+        _audioSink.Stop();
+
+        VoiceSessionTelemetry? telemetry = null;
+        bool emitEnd = false;
+        lock (_lock)
+        {
+            if (connGen == _connGen && sessGen == _sessionGen)
+            {
+                long now = Environment.TickCount64;
+                telemetry = new VoiceSessionTelemetry(
+                    _sessionStartedAt,
+                    (int)_sessionOpenLatencyMs,
+                    (int)(now - closeStart),
+                    _streamingStartedTick > 0 ? (int)(now - _streamingStartedTick) : 0,
+                    _packetCount,
+                    _peakSessionLevel,
+                    _renewalCount,
+                    _triggerSource,
+                    _hadSilenceWarning);
+                emitEnd = _voiceStartedEmitted;
+                _voiceStartedEmitted = false;
+                _awaitingRenewal = false;
+                _awaitingSilentHeal = false;
+                SetPhaseLocked(VoicePhase.Idle);
+            }
+        }
+
+        AudioLevelChanged?.Invoke(0f);
+        if (emitEnd)
+        {
+            KodaLog.Info("BLE", $"Voice ended ({telemetry?.TriggerSource}, open={telemetry?.OpenLatencyMs}ms, close={telemetry?.CloseLatencyMs}ms, pkts={telemetry?.AudioPackets}, peak={telemetry?.PeakLevel:F2}, renewals={telemetry?.Renewals}, heal={telemetry?.HadSilenceWarning})");
+            VoiceEnded?.Invoke(telemetry);
+        }
+        return true;
+    }
+
+    private Task AbortOpeningAsync(int connGen, int sessGen)
+    {
+        bool emitEnd = false;
+        lock (_lock)
+        {
+            if (connGen != _connGen || sessGen != _sessionGen) return Task.CompletedTask;
+            _watchdogTimer?.Dispose(); _watchdogTimer = null;
+            emitEnd = _voiceStartedEmitted;
+            _voiceStartedEmitted = false;
+            _cancelOpenPending = false;
+            SetPhaseLocked(VoicePhase.Idle);
+        }
+        _audioSink.Stop();
+        AudioLevelChanged?.Invoke(0f);
+        if (emitEnd) VoiceEnded?.Invoke(null);
+        return Task.CompletedTask;
+    }
+
+    private void OnControlNotification(GattCharacteristic sender, GattValueChangedEventArgs args)
+    {
+        CryptographicBuffer.CopyToByteArray(args.CharacteristicValue, out byte[] data);
+        if (data == null || data.Length == 0) return;
+
+        switch (data[0])
+        {
+            case AtvvProtocol.OpcodeCapabilitiesResp:
+                _capsTcs?.TrySetResult(AtvvProtocol.ParseCapabilities(data));
+                break;
+
+            case AtvvProtocol.OpcodeAudioStart:
+                HandleAudioStart(data);
+                break;
+
+            case AtvvProtocol.OpcodeAudioStop:
+                HandleAudioStop(data);
+                break;
+
+            case AtvvProtocol.OpcodeStartSearch:
+                HandleNativeAssistantButton();
+                break;
+
+            case AtvvProtocol.OpcodeAudioSync:
+                if (AtvvProtocol.ParseAudioSync(data, out short pred, out byte step, out ushort frameNo))
+                {
+                    int aGen;
+                    lock (_lock) aGen = _audioGen;
+                    EnqueueAudio(new AudioWork(WorkKind.Sync, aGen, null, 0, 0, 0, pred, step, frameNo, null));
+                }
+                break;
+
+            case 0x0F: // MIC_OPEN_ERROR
+                KodaLog.Warn("BLE", $"Remote returned MIC_OPEN_ERROR ({Convert.ToHexString(data)})");
+                _audioStartTcs?.TrySetResult(false);
+                break;
+        }
+    }
+
+    private void HandleNativeAssistantButton()
+    {
+        long now = Environment.TickCount64;
+        VoicePhase phase;
+        lock (_lock) phase = _phase;
+
+        if (phase == VoicePhase.Streaming && NativeVoiceMode == NativeVoiceMode.SmartToggle)
+        {
+            KodaLog.Info("BLE", "Native Assistant second press -> stopping voice");
+            _ = StopVoiceAsync();
+            return;
+        }
+
+        if (phase != VoicePhase.Idle) return;
+
+        if (NativeVoiceMode == NativeVoiceMode.SmartToggle)
+        {
+            lock (_lock) _nativeToggle.BeginPhysicalPress(now);
+            _ = StartVoiceAsync("Assistant-Native");
+        }
+        else
+        {
+            _ = StartRemoteHoldToTalkAsync();
+        }
+    }
+
+    private async Task StartRemoteHoldToTalkAsync()
+    {
+        bool ok = await StartVoiceAsync("Assistant-Hold").ConfigureAwait(false);
+        if (ok)
+        {
+            lock (_lock) { _remoteHoldToTalk = true; }
+        }
+    }
+
+    private void HandleAudioStart(byte[] data)
+    {
+        if (!AtvvProtocol.ParseAudioStart(data, out byte interaction, out _, out byte sessionId, SelectedCodec))
+            return;
+
+        bool emitStart = false;
+        bool shouldCancel = false;
+        bool shouldStopHandsFree = false;
+        int sessGen;
+
+        lock (_lock)
+        {
+            if (_phase == VoicePhase.Streaming && !_awaitingRenewal && !_awaitingSilentHeal &&
+                NativeVoiceMode == NativeVoiceMode.SmartToggle &&
+                _nativeToggle.ShouldStopOnIncomingAudioStart(interaction, _sessionId, sessionId))
+            {
+                _nativeToggle.TryEnterClosing();
+                shouldStopHandsFree = true;
+            }
+            else if (_awaitingRenewal || _awaitingSilentHeal)
+            {
+                bool wasHeal = _awaitingSilentHeal;
+                _sessionId = sessionId;
+                _awaitingRenewal = false;
+                _awaitingSilentHeal = false;
+                _nativeToggle.TryEnterHandsFree();
+                _windowStartedTick = Environment.TickCount64;
+                _lastPacketTick = _windowStartedTick;
+                int aGen = ++_audioGen;
+                EnqueueAudio(new AudioWork(WorkKind.Reset, aGen, null, 0, 0, 0, 0, 0, 0, null));
+                KodaLog.Info("BLE", wasHeal
+                    ? "Silent-stream recovery succeeded: fresh AUDIO_START received without interrupting dictation"
+                    : $"Audio window renewed (#{_renewalCount}) cleanly");
+                return;
+            }
+            else
+            {
+                _sessionId = sessionId;
+                if (_phase != VoicePhase.Opening)
+                {
+                    if (_phase == VoicePhase.Idle && IsReady)
+                    {
+                        _audioSink.Prepare();
+                        if (!_audioSink.Start(preservePreparedBuffer: true)) return;
+                        _sessionGen++;
+                        int aGen = ++_audioGen;
+                        EnqueueAudio(new AudioWork(WorkKind.Reset, aGen, null, 0, 0, 0, 0, 0, 0, null));
+                        _triggerSource = "Remote";
+                        _sessionStartedAt = DateTime.Now;
+                        _sessionOpenStartTick = Environment.TickCount64;
+                    }
+                    else return;
+                }
+
+                long now = Environment.TickCount64;
+                _streamingStartedTick = now;
+                _windowStartedTick = now;
+                _lastPacketTick = now;
+                _sessionOpenLatencyMs = Math.Max(0, now - _sessionOpenStartTick);
+                SetPhaseLocked(VoicePhase.Streaming);
+                shouldCancel = _cancelOpenPending;
+                _cancelOpenPending = false;
+                sessGen = _sessionGen;
+
+                if (!shouldCancel && !_voiceStartedEmitted)
+                {
+                    _voiceStartedEmitted = true;
+                    emitStart = true;
+                }
+
+                _audioStartTcs?.TrySetResult(true);
+                StartWatchdogLocked(sessGen);
+            }
+        }
+
+        if (shouldStopHandsFree)
+        {
+            KodaLog.Info("BLE", "Incoming AUDIO_START during hands-free -> stopping voice");
+            _ = StopVoiceAsync();
+            return;
+        }
+
+        if (shouldCancel)
+        {
+            _ = StopVoiceAsync();
+            return;
+        }
+
+        if (emitStart)
+        {
+            KodaLog.Info("BLE", $"Voice streaming started ({_triggerSource}, open={_sessionOpenLatencyMs}ms)");
+            VoiceStarted?.Invoke();
+        }
+    }
+
+    private void HandleAudioStop(byte[] data)
+    {
+        byte reason = data.Length >= 2 ? data[1] : (byte)0;
+        bool reopenNative = false;
+        int sessGen;
+
+        lock (_lock)
+        {
+            if (_awaitingRenewal || _awaitingSilentHeal) return;
+
+            if (_phase == VoicePhase.Draining)
+            {
+                _audioStopTcs?.TrySetResult(true);
+                return;
+            }
+
+            if (_phase != VoicePhase.Streaming) return;
+
+            long now = Environment.TickCount64;
+            if (NativeVoiceMode == NativeVoiceMode.SmartToggle &&
+                _nativeToggle.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, now, Is011B, out _))
+            {
+                reopenNative = true;
+                _awaitingRenewal = true;
+                _renewalSentTick = now;
+            }
+            sessGen = _sessionGen;
+        }
+
+        if (reopenNative)
+        {
+            KodaLog.Info("BLE", $"Native Assistant short tap detected (pkts={_packetCount}) -> reopening hands-free");
+            _ = ReopenHandsFreeAsync(sessGen);
+            return;
+        }
+
+        KodaLog.Info("BLE", $"Remote sent AUDIO_STOP (reason=0x{reason:X2}) -> stopping voice");
+        _ = StopVoiceAsync(skipRemoteCloseWait: true);
+    }
+
+    private async Task ReopenHandsFreeAsync(int expectedSessGen)
+    {
+        GattCharacteristic? tx;
+        ushort version;
+        byte codec;
+        lock (_lock)
+        {
+            if (expectedSessGen != _sessionGen || _phase != VoicePhase.Streaming) return;
+            tx = _txChar;
+            version = AtvvVersion;
+            codec = SelectedCodec;
+        }
+        if (tx == null) return;
+
+        await HighResolutionDelay.DelayAsync(20).ConfigureAwait(false);
+        var st = await WriteTxAsync(tx, AtvvProtocol.BuildMicOpen(version, codec), WriteTimeout, CancellationToken.None).ConfigureAwait(false);
+        if (st != GattCommunicationStatus.Success)
+        {
+            lock (_lock) _awaitingRenewal = false;
+            await StopVoiceAsync(skipRemoteCloseWait: true).ConfigureAwait(false);
+        }
+    }
+
+    private void OnAudioNotification(GattCharacteristic sender, GattValueChangedEventArgs args)
+    {
+        int audioGen, frameSize;
+        float gain;
+        lock (_lock)
+        {
+            if (_phase != VoicePhase.Streaming) return;
+            _lastPacketTick = Environment.TickCount64;
+            _packetCount++;
+            _nativeToggle.RecordAudioPacket();
+            audioGen = _audioGen;
+            frameSize = _frameSize;
+            gain = LinearGain;
+        }
+
+        int len = (int)args.CharacteristicValue.Length;
+        if (len <= 0) return;
+        byte[] pooled = ArrayPool<byte>.Shared.Rent(len);
+        args.CharacteristicValue.CopyTo(0, pooled, 0, len);
+
+        var work = new AudioWork(WorkKind.Audio, audioGen, pooled, len, frameSize, gain, 0, 0, 0, null);
+        if (!_audioChannel.Writer.TryWrite(work))
+        {
+            ArrayPool<byte>.Shared.Return(pooled);
+        }
+    }
+
+    private void StartWatchdogLocked(int sessGen)
+    {
+        _watchdogTimer?.Dispose();
+        _watchdogTimer = new Timer(_ => WatchdogTick(sessGen), null, 250, 250);
+    }
+
+    private void WatchdogTick(int sessGen)
+    {
+        bool triggerRenewal = false;
+        bool triggerSilentHeal = false;
+        bool triggerStop = false;
+        string? stopReason = null;
+
+        lock (_lock)
+        {
+            if (sessGen != _sessionGen || _phase != VoicePhase.Streaming) return;
+            long now = Environment.TickCount64;
+
+            if ((_awaitingRenewal || _awaitingSilentHeal) && now - _renewalSentTick > RenewalTimeoutMs)
+            {
+                triggerStop = true;
+                stopReason = "音频窗口续期/恢复超时";
+            }
+            else if (AutoStopMinutes > 0 && now - _streamingStartedTick > AutoStopMinutes * 60_000L)
+            {
+                triggerStop = true;
+                stopReason = $"达到最长录音时长 ({AutoStopMinutes} 分钟)";
+            }
+            else if (AutoRecoverSilentStream && !_silentHealAttempted && !_awaitingRenewal && !_awaitingSilentHeal)
+            {
+                long elapsed = now - _streamingStartedTick;
+                bool noPacketsYet = _packetCount == 0 && elapsed >= SilentHealCheckDelayMs;
+                bool pureZeroAudio = _packetCount > 0 && _peakSessionLevel < PureZeroThreshold && elapsed >= PureZeroHealDelayMs;
+                if (noPacketsYet || pureZeroAudio)
+                {
+                    _silentHealAttempted = true;
+                    _awaitingSilentHeal = true;
+                    _hadSilenceWarning = true;
+                    _renewalSentTick = now;
+                    triggerSilentHeal = true;
+                }
+            }
+            else if (!_awaitingRenewal && !_awaitingSilentHeal && now - _lastPacketTick > NoPacketTimeoutMs)
+            {
+                triggerStop = true;
+                stopReason = "遥控器音频流中断";
+            }
+            else if (_remoteHoldToTalk && _packetCount > 0 && now - _lastPacketTick >= HoldReleaseSilenceMs)
+            {
+                triggerStop = true;
+                stopReason = "按住说话释放";
+            }
+            else if (Is011B && !_awaitingRenewal && !_awaitingSilentHeal && now - _windowStartedTick >= RenewalWindowMs)
+            {
+                _awaitingRenewal = true;
+                _renewalSentTick = now;
+                _renewalCount++;
+                triggerRenewal = true;
+            }
+        }
+
+        if (triggerSilentHeal)
+        {
+            KodaLog.Warn("BLE", "Silent stream detected shortly after AUDIO_START -> running seamless mic & WASAPI self-heal");
+            DiagnosticNotice?.Invoke("检测到静音/无音频流，正在自动恢复麦克风");
+            _ = PerformSeamlessMicCycleAsync(sessGen, ensureAudioLevels: true);
+        }
+        else if (triggerRenewal)
+        {
+            KodaLog.Info("BLE", "Proactively renewing 0x011B 60s audio window at 54s");
+            _ = PerformSeamlessMicCycleAsync(sessGen, ensureAudioLevels: false);
+        }
+        else if (triggerStop)
+        {
+            KodaLog.Info("BLE", $"Watchdog stopping voice: {stopReason}");
+            _ = StopVoiceAsync(skipRemoteCloseWait: true);
+        }
+    }
+
+    private async Task PerformSeamlessMicCycleAsync(int expectedSessGen, bool ensureAudioLevels)
+    {
+        GattCharacteristic? tx;
+        byte sid;
+        ushort version;
+        byte codec;
+        lock (_lock)
+        {
+            if (expectedSessGen != _sessionGen || _phase != VoicePhase.Streaming) return;
+            tx = _txChar;
+            sid = _sessionId ?? 0;
+            version = AtvvVersion;
+            codec = SelectedCodec;
+        }
+        if (tx == null) return;
+
+        if (ensureAudioLevels && _audioSink is VbCableAudioSink vb)
+        {
+            vb.EnsureLevelsHealthy();
+            if (!vb.IsPlaying) vb.Start();
+        }
+
+        await WriteTxAsync(tx, AtvvProtocol.BuildMicClose(sid, version), TimeSpan.FromMilliseconds(1000), CancellationToken.None).ConfigureAwait(false);
+        await HighResolutionDelay.DelayAsync(RenewalGapMs).ConfigureAwait(false);
+        var st = await WriteTxAsync(tx, AtvvProtocol.BuildMicOpen(version, codec), WriteTimeout, CancellationToken.None).ConfigureAwait(false);
+        if (st != GattCommunicationStatus.Success)
+        {
+            KodaLog.Warn("BLE", $"Seamless MIC_OPEN cycle failed: {st}");
+            await StopVoiceAsync(skipRemoteCloseWait: true).ConfigureAwait(false);
+        }
+    }
+
+    private void EnqueueAudio(AudioWork item) => _audioChannel.Writer.TryWrite(item);
+
+    private async Task FlushAudioWorkerAsync(int audioGen, int frameSize, float gain)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var work = new AudioWork(WorkKind.Flush, audioGen, null, 0, frameSize, gain, 0, 0, 0, tcs);
+        if (_audioChannel.Writer.TryWrite(work))
+        {
+            await Task.WhenAny(tcs.Task, HighResolutionDelay.DelayAsync(120)).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RunAudioWorkerAsync()
+    {
+        await foreach (var item in _audioChannel.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            try
+            {
+                switch (item.Kind)
+                {
+                    case WorkKind.Reset:
+                        _decoder.Reset();
+                        _processor.Reset();
+                        _accumulator.Reset();
+                        break;
+
+                    case WorkKind.Sync:
+                        _accumulator.Synchronize(item.Predictor, item.StepIndex, item.FrameNumber);
+                        break;
+
+                    case WorkKind.Audio when item.Pooled != null:
+                        if (item.AudioGen == _audioGen)
+                        {
+                            float gain = item.Gain;
+                            _accumulator.Append(item.Pooled.AsSpan(0, item.Length), item.FrameSize, frame =>
+                            {
+                                if (_accumulator.TryConsumeSyncForNextFrame(out short pred, out byte step))
+                                    _decoder.Synchronize(pred, step);
+                                DecodeAndWriteFrame(frame, gain);
+                            });
+                        }
+                        break;
+
+                    case WorkKind.Flush:
+                        if (item.AudioGen == _audioGen)
+                        {
+                            float gain = item.Gain;
+                            _accumulator.Flush(item.FrameSize, partial =>
+                            {
+                                if (_accumulator.TryConsumeSyncForNextFrame(out short pred, out byte step))
+                                    _decoder.Synchronize(pred, step);
+                                DecodeAndWriteFrame(partial, gain);
+                            });
+                        }
+                        item.Completion?.TrySetResult(true);
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                KodaLog.Warn("AudioWorker", $"Frame error: {ex.Message}");
+                item.Completion?.TrySetResult(false);
+            }
+            finally
+            {
+                if (item.Pooled != null) ArrayPool<byte>.Shared.Return(item.Pooled);
+            }
+        }
+    }
+
+    private void DecodeAndWriteFrame(ReadOnlySpan<byte> frame, float gain)
+    {
+        int needed = frame.Length * 2;
+        if (_pcmScratch.Length < needed) _pcmScratch = new short[needed];
+        int decoded = _decoder.Decode(frame, _pcmScratch);
+        if (decoded <= 0) return;
+
+        _processor.Process(_pcmScratch.AsSpan(0, decoded), gain, out float rms, out float peak);
+        if (peak > _peakSessionLevel) _peakSessionLevel = peak;
+
+        if (_audioSink is VbCableAudioSink vb)
+            vb.WriteSamples(_pcmScratch, decoded);
+        else
+            _audioSink.WriteSamples(_pcmScratch.AsSpan(0, decoded));
+
+        AudioLevelChanged?.Invoke(rms);
+    }
+
+    private void SetPhaseLocked(VoicePhase next)
+    {
+        if (_phase == next) return;
+        _phase = next;
+        PhaseChanged?.Invoke(next);
+    }
+
+    private void OnConnectionStatusChanged(BluetoothLEDevice sender, object args)
+    {
+        if (sender.ConnectionStatus != BluetoothConnectionStatus.Connected)
+        {
+            KodaLog.Info("BLE", $"Remote '{sender.Name}' disconnected");
+            _ = DisconnectAsync();
+        }
+    }
+
+    private async Task LoadHardwareAndBatteryAsync(BluetoothLEDevice dev, int gen, CancellationToken ct)
+    {
+        try
+        {
+            var dis = await dev.GetGattServicesForUuidAsync(DeviceInfoServiceUuid).AsTask(ct).ConfigureAwait(false);
+            if (dis.Status == GattCommunicationStatus.Success && dis.Services.Count > 0)
+            {
+                using var svc = dis.Services[0];
+                var fw = await ReadCharBytesAsync(svc, FirmwareRevUuid, ct).ConfigureAwait(false);
+                var mfr = await ReadCharBytesAsync(svc, ManufacturerUuid, ct).ConfigureAwait(false);
+                var pnp = await ReadCharBytesAsync(svc, PnpIdUuid, ct).ConfigureAwait(false);
+
+                if (gen == _connGen)
+                {
+                    FirmwareRevision = DecodeAscii(fw);
+                    Manufacturer = DecodeAscii(mfr);
+                    if (pnp is { Length: >= 7 })
+                        ProductVersion = (ushort)(pnp[5] | (pnp[6] << 8));
+                    KodaLog.Info("BLE", $"Hardware info: mfr='{Manufacturer}', fw='{FirmwareRevision}', ver=0x{ProductVersion ?? 0:X4}");
+                }
+            }
+
+            var bat = await dev.GetGattServicesForUuidAsync(BatteryServiceUuid).AsTask(ct).ConfigureAwait(false);
+            if (bat.Status == GattCommunicationStatus.Success && bat.Services.Count > 0)
+            {
+                var batSvc = bat.Services[0];
+                var bChar = await GetCharAsync(batSvc, BatteryLevelUuid, ct).ConfigureAwait(false);
+                if (bChar != null && gen == _connGen)
+                {
+                    var val = await bChar.ReadValueAsync().AsTask(ct).ConfigureAwait(false);
+                    if (val.Status == GattCommunicationStatus.Success && val.Value is { Length: >= 1 })
+                    {
+                        CryptographicBuffer.CopyToByteArray(val.Value, out byte[] bytes);
+                        BatteryPercent = Math.Clamp((int)bytes[0], 0, 100);
+                    }
+                    bChar.ValueChanged += OnBatteryNotification;
+                    _batteryChar = bChar;
+                    try { await bChar.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask(ct).ConfigureAwait(false); } catch { }
+                }
+            }
+
+            if (gen == _connGen) DeviceInfoUpdated?.Invoke();
+        }
+        catch { }
+    }
+
+    private void OnBatteryNotification(GattCharacteristic sender, GattValueChangedEventArgs args)
+    {
+        if (args.CharacteristicValue.Length < 1) return;
+        CryptographicBuffer.CopyToByteArray(args.CharacteristicValue, out byte[] bytes);
+        BatteryPercent = Math.Clamp((int)bytes[0], 0, 100);
+        DeviceInfoUpdated?.Invoke();
+    }
+
+    private static async Task<EtwFilterHints> DiscoverEtwHintsAsync(
+        BluetoothLEDevice dev, GattDeviceService activeAtvv, ushort txH, ushort audioH, ushort ctrlH)
+    {
+        var excluded = new SortedSet<ushort>();
+        foreach (ushort h in new[] { txH, audioH, ctrlH })
+        {
+            if (h == 0) continue;
+            excluded.Add(h);
+            if (h < ushort.MaxValue) excluded.Add((ushort)(h + 1));
+        }
+
+        try
+        {
+            var res = await dev.GetGattServicesAsync(BluetoothCacheMode.Cached).AsTask().ConfigureAwait(false);
+            if (res.Status != GattCommunicationStatus.Success || res.Services.Count == 0)
+                return new EtwFilterHints(0, 0, [.. excluded]);
+
+            var sorted = res.Services.Where(s => s.AttributeHandle > 0).OrderBy(s => s.AttributeHandle).ToList();
+            ushort hidStart = 0, hidEnd = 0;
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                ushort end = i + 1 < sorted.Count && sorted[i + 1].AttributeHandle > sorted[i].AttributeHandle
+                    ? (ushort)(sorted[i + 1].AttributeHandle - 1)
+                    : ushort.MaxValue;
+                if (sorted[i].Uuid == HidServiceUuid && hidStart == 0)
+                {
+                    hidStart = sorted[i].AttributeHandle;
+                    hidEnd = end;
+                }
+                else if (sorted[i].Uuid == AtvvProtocol.ServiceUuid && end - sorted[i].AttributeHandle < 32)
+                {
+                    for (uint h = sorted[i].AttributeHandle; h <= end; h++) excluded.Add((ushort)h);
+                }
+            }
+
+            foreach (var svc in res.Services)
+            {
+                if (!ReferenceEquals(svc, activeAtvv) && svc.Uuid != AtvvProtocol.ServiceUuid)
+                {
+                    try { svc.Dispose(); } catch { }
+                }
+            }
+            return new EtwFilterHints(hidStart, hidEnd, [.. excluded]);
+        }
+        catch
+        {
+            return new EtwFilterHints(0, 0, [.. excluded]);
+        }
+    }
+
+    private static async Task<GattCharacteristic?> GetCharAsync(GattDeviceService svc, Guid uuid, CancellationToken ct)
+    {
+        var res = await svc.GetCharacteristicsForUuidAsync(uuid).AsTask(ct).ConfigureAwait(false);
+        return res.Status == GattCommunicationStatus.Success && res.Characteristics.Count > 0 ? res.Characteristics[0] : null;
+    }
+
+    private static async Task<byte[]?> ReadCharBytesAsync(GattDeviceService svc, Guid uuid, CancellationToken ct)
+    {
+        var ch = await GetCharAsync(svc, uuid, ct).ConfigureAwait(false);
+        if (ch == null) return null;
+        var val = await ch.ReadValueAsync().AsTask(ct).ConfigureAwait(false);
+        if (val.Status != GattCommunicationStatus.Success || val.Value == null) return null;
+        CryptographicBuffer.CopyToByteArray(val.Value, out byte[] bytes);
+        return bytes;
+    }
+
+    private static async Task<GattCommunicationStatus> WriteTxAsync(GattCharacteristic tx, byte[] payload, TimeSpan timeout, CancellationToken ct)
+    {
+        var opt = tx.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse)
+            ? GattWriteOption.WriteWithoutResponse
+            : GattWriteOption.WriteWithResponse;
+        var buf = CryptographicBuffer.CreateFromByteArray(payload);
+        var op = tx.WriteValueAsync(buf, opt);
+        var task = op.AsTask();
+        _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+        try
+        {
+            return await task.WaitAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try { op.Cancel(); } catch { }
+            return GattCommunicationStatus.Unreachable;
+        }
+    }
+
+    private static string? DecodeAscii(byte[]? bytes)
+    {
+        if (bytes == null || bytes.Length == 0) return null;
+        string s = Encoding.UTF8.GetString(bytes).Trim('\0', ' ');
+        return string.IsNullOrWhiteSpace(s) ? null : s;
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _ = DisconnectAsync();
+        _audioChannel.Writer.TryComplete();
+    }
+}

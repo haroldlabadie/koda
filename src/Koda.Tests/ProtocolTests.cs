@@ -1,0 +1,127 @@
+using Koda.Core.Protocol;
+using Xunit;
+
+namespace Koda.Tests;
+
+public sealed class ProtocolTests
+{
+    [Theory]
+    [InlineData(new byte[] { 0x0F }, G9N9NButton.Netflix, true)]
+    [InlineData(new byte[] { 0x0E }, G9N9NButton.YouTube, true)]
+    [InlineData(new byte[] { 0x00 }, G9N9NButton.None, false)]
+    [InlineData(new byte[] { 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, G9N9NButton.Assistant, true)]
+    [InlineData(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, G9N9NButton.None, false)]
+    [InlineData(new byte[] { 0x78, 0x00 }, G9N9NButton.Netflix, true)]
+    [InlineData(new byte[] { 0x24, 0x02 }, G9N9NButton.Back, true)]
+    [InlineData(new byte[] { 0x00, 0x00 }, G9N9NButton.None, false)]
+    [InlineData(new byte[] { 0x02, 0x23, 0x02 }, G9N9NButton.Home, true)]
+    [InlineData(new byte[] { 0x02, 0x00, 0x00 }, G9N9NButton.None, false)]
+    [InlineData(new byte[] { 0x01, 0x07, 0x00 }, G9N9NButton.Ok, true)]
+    [InlineData(new byte[] { 0x00, 0x00, 0x00 }, G9N9NButton.None, false)]
+    public void G9N9NProtocol_ParsesValidReports(byte[] payload, G9N9NButton expectedButton, bool expectedDown)
+    {
+        bool parsed = G9N9NProtocol.TryParseReport(payload, out var button, out bool isDown);
+
+        Assert.True(parsed);
+        Assert.Equal(expectedButton, button);
+        Assert.Equal(expectedDown, isDown);
+    }
+
+    [Theory]
+    [InlineData(new byte[] { })]
+    [InlineData(new byte[] { 0x00, 0x02 })] // ATVV AudioStop must not be misread as indexed key
+    [InlineData(new byte[] { 0x0A, 0x00, 0x00, 0x01, 0x12, 0x34, 0x05 })] // ATVV AudioSync
+    [InlineData(new byte[] { 0x03, 0x01, 0x02 })] // Mouse/pointer Report ID 3
+    public void G9N9NProtocol_RejectsNonButtonPayloads(byte[] payload)
+    {
+        Assert.False(G9N9NProtocol.TryParseReport(payload, out _, out _));
+    }
+
+    [Fact]
+    public void AtvvProtocol_ParsesV1CapabilitiesAndSync()
+    {
+        byte[] capPacket = [0x0B, 0x01, 0x00, 0x03, 0x03, 0x00, 0x78];
+        var caps = AtvvProtocol.ParseCapabilities(capPacket);
+
+        Assert.NotNull(caps);
+        Assert.Equal((ushort)0x0100, caps!.Version);
+        Assert.Equal(120, caps.FrameSize);
+        Assert.Equal(AtvvProtocol.CodecAdpcm16k, caps.SelectedCodec);
+        Assert.Equal(16000, caps.SampleRate);
+
+        byte[] startPacket = [0x04, 0x03, 0x02, 0x07];
+        Assert.True(AtvvProtocol.ParseAudioStart(startPacket, out byte interaction, out byte codec, out byte sessionId));
+        Assert.Equal((byte)0x03, interaction);
+        Assert.Equal((byte)0x02, codec);
+        Assert.Equal((byte)0x07, sessionId);
+
+        byte[] syncPacket = [0x0A, 0x00, 0x00, 0x04, 0xFE, 0xDC, 0x1A];
+        Assert.True(AtvvProtocol.ParseAudioSync(syncPacket, out short predictor, out byte stepIndex, out ushort frameNumber));
+        Assert.Equal((ushort)4, frameNumber);
+        Assert.Equal(unchecked((short)0xFEDC), predictor);
+        Assert.Equal((byte)0x1A, stepIndex);
+    }
+
+    [Fact]
+    public void AtvvFrameAccumulator_AlignsSyncAndResyncsAfterPacketLoss()
+    {
+        var acc = new AtvvFrameAccumulator();
+        var frames = new List<byte[]>();
+
+        acc.Synchronize(1234, 12, 1);
+        acc.Append(new byte[40], 40, f => frames.Add(f.ToArray()));
+        Assert.Single(frames);
+        Assert.False(acc.TryConsumeSyncForNextFrame(out _, out _)); // delta was 1 -> consumed on next frame
+
+        Assert.True(acc.TryConsumeSyncForNextFrame(out short pred, out byte step));
+        Assert.Equal((short)1234, pred);
+        Assert.Equal((byte)12, step);
+
+        acc.NotifyPacketLoss();
+        Assert.True(acc.IsAwaitingResync);
+        acc.Append(new byte[40], 40, f => frames.Add(f.ToArray()));
+        Assert.Single(frames); // dropped while awaiting resync
+
+        acc.Synchronize(-500, 20, 9);
+        Assert.False(acc.IsAwaitingResync);
+        Assert.True(acc.TryConsumeSyncForNextFrame(out pred, out step));
+        Assert.Equal((short)-500, pred);
+        Assert.Equal((byte)20, step);
+
+        acc.Append(new byte[25], 40, f => frames.Add(f.ToArray()));
+        acc.Flush(40, f => frames.Add(f.ToArray()));
+        Assert.Equal(2, frames.Count);
+        Assert.Equal(25, frames[1].Length);
+    }
+
+    [Fact]
+    public void NativeSmartToggleState_HandlesShortTapHoldAnd011BDelayedTap()
+    {
+        var state = new NativeSmartToggleState();
+
+        // Short tap (< 700 ms) reopens into HandsFree
+        state.BeginPhysicalPress(1000);
+        Assert.True(state.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, nowMs: 1300, is011BFirmware: true, out ulong gen));
+        Assert.True(state.IsAwaitingReopen);
+        Assert.True(state.IsCurrentGeneration(gen));
+        Assert.True(state.TryEnterHandsFree());
+        Assert.True(state.IsHandsFree);
+
+        // Second press (interaction 0x03) triggers stop
+        Assert.True(state.ShouldStopOnIncomingAudioStart(0x03, activeSessionId: 1, incomingSessionId: 1));
+        Assert.True(state.TryEnterClosing());
+        Assert.True(state.IsClosing);
+        state.Reset();
+
+        // Long hold (>= 700 ms with audio) stays hold-to-talk (no reopen)
+        state.BeginPhysicalPress(2000);
+        state.RecordAudioPacket();
+        Assert.False(state.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, nowMs: 3200, is011BFirmware: true, out _));
+        state.Reset();
+
+        // 0x011B delayed-tap compensation (1000..1500 ms with NO audio received)
+        state.BeginPhysicalPress(4000);
+        Assert.True(state.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, nowMs: 5250, is011BFirmware: true, out _));
+        Assert.True(state.IsAwaitingReopen);
+    }
+}

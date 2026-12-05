@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Koda.Core/Koda.Core.csproj" />
+    <Project Path="src/Koda.Windows/Koda.Windows.csproj" />
+    <Project Path="src/Koda.App/Koda.App.csproj" />
+    <Project Path="src/Koda.Tests/Koda.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,171 @@
+using System.IO;
+using Koda.Core.Config;
+using Koda.Core.Mapping;
+using Koda.Core.Protocol;
+using Xunit;
+
+namespace Koda.Tests;
+
+public sealed class MappingAndConfigTests
+{
+    private sealed class FakeScheduler
+    {
+        private sealed class TimerItem
+        {
+            public int FireAt;
+            public required Action Callback;
+            public bool Cancelled;
+        }
+
+        private readonly List<TimerItem> _items = [];
+        public int NowMs { get; private set; }
+
+        public Action Schedule(int delayMs, Action callback)
+        {
+            var item = new TimerItem { FireAt = NowMs + delayMs, Callback = callback };
+            _items.Add(item);
+            return () => item.Cancelled = true;
+        }
+
+        public void Advance(int ms)
+        {
+            int target = NowMs + ms;
+            while (true)
+            {
+                var next = _items
+                    .Where(i => !i.Cancelled && i.FireAt <= target)
+                    .OrderBy(i => i.FireAt)
+                    .FirstOrDefault();
+                if (next is null) break;
+                _items.Remove(next);
+                NowMs = next.FireAt;
+                next.Callback();
+            }
+            NowMs = target;
+        }
+    }
+
+    [Fact]
+    public void GestureEngine_FiresSingleImmediatelyWhenNoDoubleOrLong()
+    {
+        var sched = new FakeScheduler();
+        var fired = new List<ActionKind>();
+        var engine = new GestureEngine(sched.Schedule, (_, spec) => fired.Add(spec.Kind));
+
+        var binding = new ButtonBinding
+        {
+            Button = G9N9NButton.Back,
+            SingleClick = new ActionSpec { Kind = ActionKind.Escape }
+        };
+
+        engine.HandleDown(binding);
+        Assert.Equal([ActionKind.Escape], fired);
+
+        engine.HandleUp(G9N9NButton.Back);
+        Assert.Single(fired);
+    }
+
+    [Fact]
+    public void GestureEngine_DistinguishesSingleDoubleAndLongPress()
+    {
+        var sched = new FakeScheduler();
+        var fired = new List<ActionKind>();
+        var engine = new GestureEngine(sched.Schedule, (_, spec) => fired.Add(spec.Kind));
+
+        var binding = new ButtonBinding
+        {
+            Button = G9N9NButton.YouTube,
+            SingleClick = new ActionSpec { Kind = ActionKind.PreviousTrack },
+            DoubleClick = new ActionSpec { Kind = ActionKind.NextTrack },
+            LongPress = new ActionSpec { Kind = ActionKind.PlayPause }
+        };
+
+        // Single click resolves after double-click window
+        engine.HandleDown(binding);
+        sched.Advance(100);
+        engine.HandleUp(G9N9NButton.YouTube);
+        Assert.Empty(fired);
+        sched.Advance(GestureEngine.DoubleClickWindowMs);
+        Assert.Equal([ActionKind.PreviousTrack], fired);
+
+        // Double click cancels single and fires immediately on 2nd down
+        fired.Clear();
+        engine.HandleDown(binding);
+        sched.Advance(60);
+        engine.HandleUp(G9N9NButton.YouTube);
+        sched.Advance(100);
+        engine.HandleDown(binding);
+        Assert.Equal([ActionKind.NextTrack], fired);
+        engine.HandleUp(G9N9NButton.YouTube);
+        sched.Advance(500);
+        Assert.Single(fired);
+
+        // Long press fires at threshold and suppresses release
+        fired.Clear();
+        engine.HandleDown(binding);
+        sched.Advance(GestureEngine.LongPressThresholdMs);
+        Assert.Equal([ActionKind.PlayPause], fired);
+        engine.HandleUp(G9N9NButton.YouTube);
+        sched.Advance(500);
+        Assert.Single(fired);
+    }
+
+    [Fact]
+    public void GestureEngine_RepeatsWhileHeldWhenConfigured()
+    {
+        var sched = new FakeScheduler();
+        var fired = new List<ActionKind>();
+        var engine = new GestureEngine(sched.Schedule, (_, spec) => fired.Add(spec.Kind));
+
+        var binding = new ButtonBinding
+        {
+            Button = G9N9NButton.VolumeUp,
+            SingleClick = new ActionSpec { Kind = ActionKind.VolumeUp },
+            LongPress = new ActionSpec { Kind = ActionKind.RepeatSingleClick }
+        };
+
+        engine.HandleDown(binding);
+        Assert.Single(fired); // fires immediately on press
+        sched.Advance(GestureEngine.LongPressThresholdMs + GestureEngine.RepeatIntervalMs * 2);
+        Assert.Equal(4, fired.Count);
+
+        engine.HandleUp(G9N9NButton.VolumeUp);
+        sched.Advance(500);
+        Assert.Equal(4, fired.Count);
+    }
+
+    [Fact]
+    public void ConfigStore_RoundTripsBindingsAndVoiceProfileAtomically()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-tests-" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(tempDir, "config.json");
+        try
+        {
+            var store = new ConfigStore(path);
+            store.Update(cfg =>
+            {
+                cfg.Voice.Engine = DictationEngine.DoubaoInput;
+                cfg.Voice.Shortcut = "Alt+Space";
+                cfg.Voice.GainDb = 12.5;
+                cfg.Remote = new RemoteRecord
+                {
+                    BluetoothAddress = 0x112233445566UL,
+                    Name = "Chromecast Remote",
+                    ProductVersion = 0x011B
+                };
+            });
+
+            var reloaded = new ConfigStore(path);
+            Assert.Equal(DictationEngine.DoubaoInput, reloaded.Current.Voice.Engine);
+            Assert.Equal("Alt+Space", reloaded.Current.Voice.Shortcut);
+            Assert.Equal(12.5, reloaded.Current.Voice.GainDb);
+            Assert.Equal("11:22:33:44:55:66", reloaded.Current.Remote!.FormattedAddress);
+            Assert.True(reloaded.Current.GetOrCreateBinding(G9N9NButton.Netflix).IsPureSmartVoice);
+            Assert.Equal("Alt+Space", ActionCatalog.Summarize(new ActionSpec { Kind = ActionKind.CustomShortcut, Shortcut = "Alt+Space" }));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+}

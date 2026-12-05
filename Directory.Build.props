@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Version>0.1.0</Version>
+    <Authors>Koda</Authors>
+    <Product>Koda</Product>
+    <Description>Low-latency voice and button studio for Chromecast Voice Remote (G9N9N) on Windows.</Description>
+  </PropertyGroup>
+</Project>
