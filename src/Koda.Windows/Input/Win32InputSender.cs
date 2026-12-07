@@ -109,6 +109,9 @@ public static class Win32InputSender
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
 
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint processId);
+
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern int GetWindowLongW(nint window, int index);
 
@@ -342,6 +345,14 @@ public static class Win32InputSender
             CreateKeyInput(VK_BACK, true)
         };
         return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
+    }
+
+    public static bool IsCurrentProcessForeground()
+    {
+        nint hwnd = GetForegroundWindow();
+        if (hwnd == 0) return false;
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        return pid != 0 && pid == (uint)Environment.ProcessId;
     }
 
     public static bool TryMinimizeForegroundWindow()

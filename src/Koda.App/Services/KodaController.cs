@@ -50,12 +50,15 @@ public sealed class KodaController : IDisposable
     private readonly G9N9NEtwReceiver _etw;
     private readonly IKeyInjector _keyInjector;
     private readonly IDictationStateMonitor? _dictationMonitor;
+    private readonly BleConnectionWatcher? _bleWatcher;
+    private readonly Func<bool> _isOwnProcessForeground;
     private readonly int _dictationSyncPollMs;
     private readonly int _dictationInactiveStopMs;
     private readonly int _dictationStopGraceMs;
     private readonly VoiceKeyGuard _keyGuard;
     private readonly Dispatcher _dispatcher;
     private readonly GestureEngine _gestures;
+    private readonly SemaphoreSlim _connectWake = new(0, 1);
 
     private readonly object _fastLock = new();
     private volatile FastSmartVoiceSnapshot _fastSnapshot = new(true, 550, []);
@@ -72,6 +75,8 @@ public sealed class KodaController : IDisposable
     private CancellationTokenSource? _reconnectCts;
     private ulong _probeRound;
     private int _consecutiveConnectFailures;
+    private int _etwRecoveryAttempts;
+    private int _etwRecoveryInFlight;
     private bool _mappingPausedForCapture;
     private bool _disposed;
 
@@ -111,7 +116,9 @@ public sealed class KodaController : IDisposable
         IDictationStateMonitor? dictationMonitor = null,
         int dictationSyncPollMs = 250,
         int dictationInactiveStopMs = 700,
-        int dictationStopGraceMs = 1000)
+        int dictationStopGraceMs = 1000,
+        BleConnectionWatcher? bleWatcher = null,
+        Func<bool>? isOwnProcessForeground = null)
     {
         _configStore = configStore;
         _audioSink = audioSink;
@@ -119,6 +126,8 @@ public sealed class KodaController : IDisposable
         _etw = etw;
         _keyInjector = keyInjector;
         _dictationMonitor = dictationMonitor;
+        _bleWatcher = bleWatcher;
+        _isOwnProcessForeground = isOwnProcessForeground ?? Win32InputSender.IsCurrentProcessForeground;
         _dictationSyncPollMs = Math.Max(20, dictationSyncPollMs);
         _dictationInactiveStopMs = Math.Max(50, dictationInactiveStopMs);
         _dictationStopGraceMs = Math.Max(0, dictationStopGraceMs);
@@ -137,9 +146,20 @@ public sealed class KodaController : IDisposable
         _link.DeviceInfoUpdated += OnLinkDeviceInfoUpdated;
 
         _etw.ButtonEvent += OnEtwButtonEvent;
-        _etw.SourceBound += _ => StateChanged?.Invoke();
+        _etw.SourceBound += _ =>
+        {
+            Interlocked.Exchange(ref _etwRecoveryAttempts, 0);
+            StateChanged?.Invoke();
+        };
         _etw.DeviceDisconnected += addr => { _ = _link.DisconnectAsync(); };
         _etw.RedactedPacketDetected += _ => NoticeRaised?.Invoke("Windows 隐藏了按键报文，请重启蓝牙适配器或重启电脑以使 BthPort 注册表生效");
+        _etw.UnexpectedStop += OnEtwUnexpectedStop;
+
+        if (_bleWatcher != null)
+        {
+            _bleWatcher.DeviceOsConnected += OnBleWatcherDeviceOnline;
+            _bleWatcher.BluetoothRadioRestored += OnBleWatcherRadioRestored;
+        }
 
         _configStore.Saved += ApplyConfigToServices;
     }
@@ -152,12 +172,14 @@ public sealed class KodaController : IDisposable
         var etw = new G9N9NEtwReceiver();
         var injector = new UsbKeyboardInjector();
         var dictationMonitor = new WasapiDictationMonitor();
-        return new KodaController(store, sink, link, etw, injector, dispatcher, dictationMonitor);
+        var bleWatcher = new BleConnectionWatcher();
+        return new KodaController(store, sink, link, etw, injector, dispatcher, dictationMonitor, bleWatcher: bleWatcher);
     }
 
     public void StartBackgroundServices()
     {
         _keyGuard.Install();
+        _bleWatcher?.EnsureStarted();
         _ = Task.Run(() =>
         {
             RefreshAudioHealth();
@@ -296,8 +318,97 @@ public sealed class KodaController : IDisposable
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { KodaLog.Warn("Controller", $"Auto-connect cycle error: {ex.Message}"); }
 
-            try { await Task.Delay(5000, ct).ConfigureAwait(false); }
+            try
+            {
+                await _connectWake.WaitAsync(5000, ct).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) { break; }
+        }
+    }
+
+    internal void SignalConnectWake()
+    {
+        if (_disposed) return;
+        try
+        {
+            if (_connectWake.CurrentCount == 0)
+                _connectWake.Release();
+        }
+        catch (SemaphoreFullException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void OnBleWatcherDeviceOnline(ulong address, string source)
+    {
+        if (_disposed || _link.IsReady) return;
+        ulong saved = Config.Remote?.BluetoothAddress ?? 0;
+        if (saved != 0 && saved != address) return;
+        KodaLog.Info("Controller", $"BLE watcher detected remote online (0x{address:X12}, {source}); waking auto-connect");
+        SignalConnectWake();
+    }
+
+    private void OnBleWatcherRadioRestored()
+    {
+        if (_disposed || _link.IsReady) return;
+        KodaLog.Info("Controller", "Bluetooth radio restored; waking auto-connect");
+        SignalConnectWake();
+    }
+
+    private void OnEtwUnexpectedStop(string reason)
+    {
+        KodaLog.Warn("Controller", $"ETW receiver stopped unexpectedly: {reason}");
+        StateChanged?.Invoke();
+        if (_disposed || !_link.IsReady) return;
+        _ = RecoverEtwAsync(reason);
+    }
+
+    internal async Task<bool> RecoverEtwAsync(string reason, int? overrideDelayMs = null)
+    {
+        if (Interlocked.Exchange(ref _etwRecoveryInFlight, 1) != 0) return false;
+        try
+        {
+            if (_disposed || !_link.IsReady) return false;
+            int attempt = Interlocked.Increment(ref _etwRecoveryAttempts);
+            if (attempt > 5)
+            {
+                KodaLog.Warn("Controller", $"ETW auto-recovery paused after {attempt - 1} attempts ({reason})");
+                NoticeRaised?.Invoke("按键监听（ETW）异常停止且自动恢复未成功，请点击「重连」或重启 Koda");
+                return false;
+            }
+
+            int delayMs = overrideDelayMs ?? attempt switch
+            {
+                1 => 400,
+                2 => 1000,
+                _ => 2000
+            };
+            if (delayMs > 0)
+                await Task.Delay(delayMs).ConfigureAwait(false);
+
+            if (_disposed || !_link.IsReady) return false;
+            ulong addr = _link.ConnectedAddress;
+            if (addr == 0) return false;
+
+            var marker = Guid.NewGuid();
+            var hints = _link.EtwHints;
+            KodaLog.Info("Controller", $"Attempting ETW auto-recovery #{attempt} for 0x{addr:X12}");
+            if (_etw.Start(addr, marker, hints))
+            {
+                await ProbeEtwAsync(marker).ConfigureAwait(false);
+                StateChanged?.Invoke();
+                return true;
+            }
+
+            return false;
+        }
+        catch (Exception ex)
+        {
+            KodaLog.Warn("Controller", $"ETW auto-recovery error: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _etwRecoveryInFlight, 0);
         }
     }
 
@@ -305,6 +416,7 @@ public sealed class KodaController : IDisposable
     {
         if (connected)
         {
+            Interlocked.Exchange(ref _etwRecoveryAttempts, 0);
             ulong addr = _link.ConnectedAddress;
             var marker = Guid.NewGuid();
             var hints = _link.EtwHints;
@@ -375,8 +487,13 @@ public sealed class KodaController : IDisposable
             _dictationQueue = _dictationQueue.ContinueWith(_ =>
             {
                 if (_disposed) return;
+
+                bool kodaForegroundForIme = engine is DictationEngine.WeChatInput or DictationEngine.DoubaoInput
+                    && SafeIsOwnProcessForeground();
+
                 if (isHoldStyle)
                 {
+                    if (kodaForegroundForIme) NotifyKodaForegroundUipi(engine);
                     _keyInjector.SendDown(shortcut);
                     return;
                 }
@@ -398,6 +515,7 @@ public sealed class KodaController : IDisposable
 
                 if (!skipStartClick)
                 {
+                    if (kodaForegroundForIme) NotifyKodaForegroundUipi(engine);
                     _keyInjector.SendClick(shortcut);
                 }
 
@@ -605,6 +723,24 @@ public sealed class KodaController : IDisposable
         catch { return default; }
     }
 
+    private bool SafeIsOwnProcessForeground()
+    {
+        try { return _isOwnProcessForeground(); }
+        catch { return false; }
+    }
+
+    private void NotifyKodaForegroundUipi(DictationEngine engine)
+    {
+        string engineName = engine switch
+        {
+            DictationEngine.WeChatInput => "微信输入法",
+            DictationEngine.DoubaoInput => "豆包输入法",
+            _ => "语音输入法"
+        };
+        KodaLog.Info("Controller", $"Koda elevated window is currently foreground; Windows UIPI prevents {engine} from popping up while Koda has focus");
+        NoticeRaised?.Invoke($"当前焦点在管理员权限的 Koda 窗口，Windows 安全隔离会阻止{engineName}弹出语音条；请先点击要输入文字的窗口再按语音键");
+    }
+
     /// <summary>
     /// Handles real-time ETW button edges. Pure SmartVoice buttons execute directly on the
     /// ETW callback thread (zero dispatcher hop) to hit the ~15 ms post-HID BLE radio window.
@@ -787,10 +923,18 @@ public sealed class KodaController : IDisposable
         _disposed = true;
         try { _reconnectCts?.Cancel(); } catch { }
         _reconnectCts?.Dispose();
+        if (_bleWatcher != null)
+        {
+            _bleWatcher.DeviceOsConnected -= OnBleWatcherDeviceOnline;
+            _bleWatcher.BluetoothRadioRestored -= OnBleWatcherRadioRestored;
+            _bleWatcher.Dispose();
+        }
+        _connectWake.Dispose();
         _gestures.Reset();
         try { ReleaseDictationIfHeld().Wait(250); } catch { }
         Win32InputSender.ReleaseAllHeldKeys();
         _keyGuard.Dispose();
+        _etw.UnexpectedStop -= OnEtwUnexpectedStop;
         _etw.Dispose();
         _link.Dispose();
         _keyInjector.Dispose();

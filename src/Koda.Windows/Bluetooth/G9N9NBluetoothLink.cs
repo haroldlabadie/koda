@@ -38,6 +38,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private const long RenewalWindowMs = 54_000;
     private const long RenewalTimeoutMs = 3_000;
     private const int RenewalGapMs = 24;
+    private const int KeepAliveIntervalMs = 8_000;
+    private const int MaxConsecutiveExtendFailures = 2;
     private const long HoldReleaseSilenceMs = 240;
     private const long NoPacketTimeoutMs = 4_000;
     private const long SilentHealCheckDelayMs = 1_100;
@@ -94,6 +96,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private TaskCompletionSource<bool>? _audioStartTcs;
     private TaskCompletionSource<bool>? _audioStopTcs;
     private Timer? _watchdogTimer;
+    private Timer? _keepAliveTimer;
+    private int _keepAliveInFlight;
+    private int _consecutiveExtendFailures;
 
     // Session metrics & self-heal state
     private byte? _sessionId;
@@ -350,6 +355,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             BatteryPercent = -1;
             SetPhaseLocked(VoicePhase.Idle);
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
+            _keepAliveTimer?.Dispose(); _keepAliveTimer = null;
+            _consecutiveExtendFailures = 0;
             _nativeToggle.Reset();
             _voiceStartedEmitted = false;
             _awaitingRenewal = false;
@@ -365,6 +372,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (_device != null) _device.ConnectionStatusChanged -= OnConnectionStatusChanged;
 
             try { _atvvService?.Dispose(); } catch { }
+            try { if (_gattSession != null) _gattSession.MaintainConnection = false; } catch { }
             try { _gattSession?.Dispose(); } catch { }
             try { _device?.Dispose(); } catch { }
 
@@ -517,6 +525,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
             SetPhaseLocked(VoicePhase.Draining);
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
+            _keepAliveTimer?.Dispose(); _keepAliveTimer = null;
+            _consecutiveExtendFailures = 0;
             _nativeToggle.Reset();
             tx = _txChar;
             sessionId = _sessionId ?? 0;
@@ -585,6 +595,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         {
             if (connGen != _connGen || sessGen != _sessionGen) return Task.CompletedTask;
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
+            _keepAliveTimer?.Dispose(); _keepAliveTimer = null;
+            _consecutiveExtendFailures = 0;
             emitEnd = _voiceStartedEmitted;
             _voiceStartedEmitted = false;
             _cancelOpenPending = false;
@@ -678,7 +690,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         bool emitStart = false;
         bool shouldCancel = false;
         bool shouldStopHandsFree = false;
-        int sessGen;
+        bool startRemoteSinkAsync = false;
+        int connGen = 0;
+        int sessGen = 0;
 
         lock (_lock)
         {
@@ -695,6 +709,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 _sessionId = sessionId;
                 _awaitingRenewal = false;
                 _awaitingSilentHeal = false;
+                _consecutiveExtendFailures = 0;
                 _nativeToggle.TryEnterHandsFree();
                 _windowStartedTick = Environment.TickCount64;
                 _lastPacketTick = _windowStartedTick;
@@ -712,8 +727,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 {
                     if (_phase == VoicePhase.Idle && IsReady)
                     {
-                        _audioSink.Prepare();
-                        if (!_audioSink.Start(preservePreparedBuffer: true)) return;
+                        // Prepare buffer under lock without blocking WinRT GATT callback thread on WASAPI init
+                        if (!_audioSink.Prepare()) return;
+                        startRemoteSinkAsync = true;
                         _sessionGen++;
                         int aGen = ++_audioGen;
                         _accumulator.Reset();
@@ -748,6 +764,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 SetPhaseLocked(VoicePhase.Streaming);
                 shouldCancel = _cancelOpenPending;
                 _cancelOpenPending = false;
+                connGen = _connGen;
                 sessGen = _sessionGen;
 
                 if (!shouldCancel && !_voiceStartedEmitted)
@@ -758,7 +775,13 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
                 _audioStartTcs?.TrySetResult(true);
                 StartWatchdogLocked(sessGen);
+                StartKeepAliveLocked(connGen, sessGen);
             }
+        }
+
+        if (startRemoteSinkAsync && !shouldCancel)
+        {
+            _ = StartRemoteAudioSinkAsync(connGen, sessGen);
         }
 
         if (shouldStopHandsFree)
@@ -778,6 +801,44 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         {
             KodaLog.Info("BLE", $"Voice streaming started ({_triggerSource}, open={_sessionOpenLatencyMs}ms)");
             VoiceStarted?.Invoke();
+        }
+    }
+
+    private async Task StartRemoteAudioSinkAsync(int expectedConnGen, int expectedSessGen)
+    {
+        bool started;
+        try
+        {
+            started = await Task.Run(() => _audioSink.Start(preservePreparedBuffer: true)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            KodaLog.Warn("BLE", $"Remote-initiated audio sink start threw: {ex.Message}");
+            started = false;
+        }
+
+        bool stillCurrent;
+        lock (_lock)
+        {
+            stillCurrent = expectedConnGen == _connGen && expectedSessGen == _sessionGen && _phase == VoicePhase.Streaming;
+        }
+
+        if (!stillCurrent)
+        {
+            if (started)
+            {
+                bool anyActive;
+                lock (_lock) anyActive = _phase is VoicePhase.Opening or VoicePhase.Streaming or VoicePhase.Draining;
+                if (!anyActive) _audioSink.Stop();
+            }
+            return;
+        }
+
+        if (!started)
+        {
+            KodaLog.Warn("BLE", "Remote-initiated audio sink start failed -> rolling back voice session");
+            DiagnosticNotice?.Invoke("虚拟麦克风启动失败，请检查 CABLE Input 状态");
+            _ = StopVoiceAsync(skipRemoteCloseWait: true);
         }
     }
 
@@ -875,6 +936,78 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     {
         _watchdogTimer?.Dispose();
         _watchdogTimer = new Timer(_ => WatchdogTick(sessGen), null, 250, 250);
+    }
+
+    private void StartKeepAliveLocked(int connGen, int sessGen)
+    {
+        _keepAliveTimer?.Dispose();
+        _keepAliveTimer = null;
+        _consecutiveExtendFailures = 0;
+        if (AtvvVersion < 0x0100) return;
+
+        _keepAliveTimer = new Timer(
+            _ => _ = SendMicExtendAsync(connGen, sessGen),
+            null,
+            KeepAliveIntervalMs,
+            KeepAliveIntervalMs);
+    }
+
+    private async Task SendMicExtendAsync(int expectedConnGen, int expectedSessGen)
+    {
+        if (Interlocked.Exchange(ref _keepAliveInFlight, 1) != 0) return;
+        try
+        {
+            GattCharacteristic? tx;
+            byte sid;
+            lock (_lock)
+            {
+                if (expectedConnGen != _connGen || expectedSessGen != _sessionGen ||
+                    _phase != VoicePhase.Streaming || _awaitingRenewal || _awaitingSilentHeal)
+                {
+                    return;
+                }
+                tx = _txChar;
+                sid = _sessionId ?? 0;
+            }
+            if (tx == null) return;
+
+            var status = await WriteTxAsync(tx, AtvvProtocol.BuildMicExtend(sid), WriteTimeout, CancellationToken.None).ConfigureAwait(false);
+            bool shouldStop = false;
+            int failures = 0;
+            lock (_lock)
+            {
+                if (expectedConnGen != _connGen || expectedSessGen != _sessionGen || _phase != VoicePhase.Streaming)
+                    return;
+
+                if (status == GattCommunicationStatus.Success)
+                {
+                    _consecutiveExtendFailures = 0;
+                }
+                else
+                {
+                    failures = ++_consecutiveExtendFailures;
+                    shouldStop = failures >= MaxConsecutiveExtendFailures;
+                }
+            }
+
+            if (status != GattCommunicationStatus.Success)
+            {
+                KodaLog.Warn("BLE", $"MIC_EXTEND failed ({status}, consecutive={failures}/{MaxConsecutiveExtendFailures})");
+            }
+            if (shouldStop)
+            {
+                DiagnosticNotice?.Invoke("蓝牙音频保活连续失败，录音已自动停止");
+                _ = StopVoiceAsync(skipRemoteCloseWait: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            KodaLog.Warn("BLE", $"MIC_EXTEND error: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _keepAliveInFlight, 0);
+        }
     }
 
     private void WatchdogTick(int sessGen)

@@ -342,6 +342,73 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
         Assert.False(custom.Supported);
     }
 
+    [Fact]
+    public async Task KodaController_RaisesUipiNoticeWhenKodaForegroundDuringWeChatDictation()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-uipi-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var monitor = new FakeDictationMonitor(new DictationCaptureSnapshot(true, false, false, false, true));
+            bool kodaFg = true;
+            var notices = new List<string>();
+
+            using var controller = new KodaController(
+                store, sink, link, etw, injector, Dispatcher.CurrentDispatcher, monitor,
+                dictationSyncPollMs: 40, dictationInactiveStopMs: 120, dictationStopGraceMs: 60,
+                isOwnProcessForeground: () => kodaFg);
+            controller.NoticeRaised += msg => notices.Add(msg);
+
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.Contains(notices, n => n.Contains("微信输入法") && n.Contains("安全隔离"));
+
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+
+            notices.Clear();
+            kodaFg = false;
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.DoesNotContain(notices, n => n.Contains("安全隔离"));
+
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BleConnectionWatcher_ParsesAepPropertiesAndMacAddresses()
+    {
+        Assert.True(Koda.Windows.Bluetooth.BleConnectionWatcher.TryParseMacAddress("39:91:F5:55:60:26", out ulong mac1));
+        Assert.Equal(0x3991F5556026UL, mac1);
+        Assert.True(Koda.Windows.Bluetooth.BleConnectionWatcher.TryParseMacAddress("39-91-f5-55-60-26", out ulong mac2));
+        Assert.Equal(0x3991F5556026UL, mac2);
+        Assert.False(Koda.Windows.Bluetooth.BleConnectionWatcher.TryParseMacAddress("00:00:00:00:00:00", out _));
+        Assert.False(Koda.Windows.Bluetooth.BleConnectionWatcher.TryParseMacAddress("not-a-mac", out _));
+
+        var propsConnected = new Dictionary<string, object>
+        {
+            [Koda.Windows.Bluetooth.BleConnectionWatcher.AepIsConnectedKey] = true,
+            [Koda.Windows.Bluetooth.BleConnectionWatcher.AepDeviceAddressKey] = "39:91:f5:55:60:26"
+        };
+        Assert.True(Koda.Windows.Bluetooth.BleConnectionWatcher.TryParseIsConnected(propsConnected, out bool isConn) && isConn);
+        Assert.True(Koda.Windows.Bluetooth.BleConnectionWatcher.TryParseBluetoothAddress("BluetoothLE#BluetoothLE00:11:22:33:44:55-aa:bb:cc:dd:ee:ff", propsConnected, out ulong fromProp));
+        Assert.Equal(0x3991F5556026UL, fromProp);
+
+        Assert.True(Koda.Windows.Bluetooth.BleConnectionWatcher.TryParseBluetoothAddress(
+            "BluetoothLE#BluetoothLE00:11:22:33:44:55-39:91:f5:55:60:26", null, out ulong fromId));
+        Assert.Equal(0x3991F5556026UL, fromId);
+    }
+
     private sealed class FakeAudioSink : IAudioSink
     {
         public bool IsPlaying => false;
