@@ -1,3 +1,4 @@
+using Koda.Core.Config;
 using Koda.Core.Diagnostics;
 using Koda.Core.Protocol;
 
@@ -33,6 +34,18 @@ public interface IKeyInjector : IDisposable
     bool SendClick(string shortcut);
     bool SendDown(string shortcut);
     bool Release();
+}
+
+public readonly record struct DictationCaptureSnapshot(
+    bool Supported,
+    bool EngineActiveAny,
+    bool EngineActiveOnCable,
+    bool AnyActiveOnCable,
+    bool EnginePresent);
+
+public interface IDictationStateMonitor
+{
+    DictationCaptureSnapshot Probe(DictationEngine engine);
 }
 
 public enum ConnectionState

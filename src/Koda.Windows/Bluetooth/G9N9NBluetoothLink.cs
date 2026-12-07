@@ -351,6 +351,10 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             SetPhaseLocked(VoicePhase.Idle);
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
             _nativeToggle.Reset();
+            _voiceStartedEmitted = false;
+            _awaitingRenewal = false;
+            _awaitingSilentHeal = false;
+            _cancelOpenPending = false;
 
             try { _connCts?.Cancel(); } catch { }
             _connCts?.Dispose(); _connCts = null;
@@ -456,6 +460,19 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
         var writeStatus = await writeTask.ConfigureAwait(false);
         bool audioReady = await audioStartTask.ConfigureAwait(false);
+
+        bool sessionStale;
+        bool shouldStopSink;
+        lock (_lock)
+        {
+            sessionStale = connGen != _connGen || sessGen != _sessionGen;
+            shouldStopSink = sessionStale && _phase == VoicePhase.Idle;
+        }
+        if (sessionStale)
+        {
+            if (shouldStopSink && audioReady) _audioSink.Stop();
+            return false;
+        }
 
         if (writeStatus != GattCommunicationStatus.Success || !audioReady)
         {
@@ -699,10 +716,26 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                         if (!_audioSink.Start(preservePreparedBuffer: true)) return;
                         _sessionGen++;
                         int aGen = ++_audioGen;
+                        _accumulator.Reset();
                         EnqueueAudio(new AudioWork(WorkKind.Reset, aGen, null, 0, 0, 0, 0, 0, 0, null));
+                        _remoteHoldToTalk = false;
+                        _cancelOpenPending = false;
+                        _voiceStartedEmitted = false;
+                        _awaitingRenewal = false;
+                        _renewalCount = 0;
+                        _silentHealAttempted = false;
+                        _awaitingSilentHeal = false;
+                        _hadSilenceWarning = false;
+                        _packetCount = 0;
+                        _peakSessionLevel = 0;
                         _triggerSource = "Remote";
                         _sessionStartedAt = DateTime.Now;
-                        _sessionOpenStartTick = Environment.TickCount64;
+                        long openNow = Environment.TickCount64;
+                        _sessionOpenStartTick = openNow;
+                        if (NativeVoiceMode == NativeVoiceMode.SmartToggle)
+                        {
+                            _nativeToggle.BeginPhysicalPress(openNow);
+                        }
                     }
                     else return;
                 }

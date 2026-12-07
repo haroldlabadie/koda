@@ -6,12 +6,14 @@ using Koda.Core.Config;
 using Koda.Core.Diagnostics;
 using Koda.Core.Interfaces;
 using Koda.Core.Protocol;
+using Koda.Windows.Audio;
 using Koda.Windows.Input;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Koda.Tests;
 
-public sealed class EtwAndControllerTests
+public sealed class EtwAndControllerTests(ITestOutputHelper output)
 {
     private static byte[] BuildAclAttPacket(ushort connHandle, byte[] attPayload)
     {
@@ -150,6 +152,196 @@ public sealed class EtwAndControllerTests
         Assert.False(state.IsHandsFree);
     }
 
+    [Fact]
+    public async Task KodaController_DictationSync_NormalStartAndStopSendsTwoClicks()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-sync-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var monitor = new FakeDictationMonitor(new DictationCaptureSnapshot(true, false, false, false, true));
+
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher, monitor,
+                dictationSyncPollMs: 30, dictationInactiveStopMs: 120, dictationStopGraceMs: 100);
+
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(1, injector.ClickCount);
+
+            monitor.Current = new DictationCaptureSnapshot(true, true, true, true, true);
+            await Task.Delay(70);
+
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(2, injector.ClickCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_DictationSync_AlreadyActiveEngineSkipsStartClick()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-sync-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var monitor = new FakeDictationMonitor(new DictationCaptureSnapshot(true, true, true, true, true));
+
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher, monitor,
+                dictationSyncPollMs: 30, dictationInactiveStopMs: 120, dictationStopGraceMs: 100);
+
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(0, injector.ClickCount);
+
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(1, injector.ClickCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_DictationSync_ExternalCloseAutoStopsWithoutResendingToggle()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-sync-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var monitor = new FakeDictationMonitor(new DictationCaptureSnapshot(true, false, false, false, true));
+
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher, monitor,
+                dictationSyncPollMs: 25, dictationInactiveStopMs: 80, dictationStopGraceMs: 100);
+
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(1, injector.ClickCount);
+
+            // Dictation engine opens and begins capturing
+            monitor.Current = new DictationCaptureSnapshot(true, true, true, true, true);
+            await Task.Delay(70);
+            Assert.Equal(VoicePhase.Streaming, link.Phase);
+
+            // Dictation engine closes itself (e.g. Enter / Esc / silence timeout)
+            monitor.Current = new DictationCaptureSnapshot(true, false, false, false, true);
+
+            long deadline = Environment.TickCount64 + 1500;
+            while (link.Phase != VoicePhase.Idle && Environment.TickCount64 < deadline)
+                await Task.Delay(20);
+
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(VoicePhase.Idle, link.Phase);
+            Assert.Equal(1, link.StopCalls);
+            Assert.Equal(1, injector.ClickCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_DictationSync_EngineNeverOpenedSkipsStopClickAfterGracePeriod()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-sync-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var monitor = new FakeDictationMonitor(new DictationCaptureSnapshot(true, false, false, false, true));
+
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher, monitor,
+                dictationSyncPollMs: 25, dictationInactiveStopMs: 80, dictationStopGraceMs: 60);
+
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(1, injector.ClickCount);
+
+            await Task.Delay(100);
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+
+            Assert.Equal(1, injector.ClickCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_DictationSync_FastCancelBeforeGraceStillSendsStopClick()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-sync-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var monitor = new FakeDictationMonitor(new DictationCaptureSnapshot(true, false, false, false, true));
+
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher, monitor,
+                dictationSyncPollMs: 50, dictationInactiveStopMs: 200, dictationStopGraceMs: 2000);
+
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+
+            Assert.Equal(2, injector.ClickCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WasapiDictationMonitor_MatchesKnownEnginesAndVbCableName()
+    {
+        Assert.True(WasapiDictationMonitor.MatchesEngineText(DictationEngine.WeChatInput, @"\Device\HarddiskVolume3\Program Files\Tencent\WeType\2.0.0.1066\wetype_update.exe"));
+        Assert.True(WasapiDictationMonitor.MatchesEngineText(DictationEngine.DoubaoInput, "DoubaoIME"));
+        Assert.True(WasapiDictationMonitor.MatchesEngineText(DictationEngine.WindowsDictation, "TextInputHost.exe"));
+        Assert.False(WasapiDictationMonitor.MatchesEngineText(DictationEngine.WeChatInput, "chrome.exe"));
+        Assert.False(WasapiDictationMonitor.MatchesEngineText(DictationEngine.Custom, "wetype_update.exe"));
+
+        Assert.True(WasapiDictationMonitor.IsVbCableCaptureDevice("CABLE Output (VB-Audio Virtual Cable)"));
+        Assert.False(WasapiDictationMonitor.IsVbCableCaptureDevice("麦克风阵列 (Realtek(R) Audio)"));
+    }
+
+    [Fact]
+    public void WasapiDictationMonitor_LiveProbeSucceedsWithoutThrowing()
+    {
+        var monitor = new WasapiDictationMonitor();
+        var wechat = monitor.Probe(DictationEngine.WeChatInput);
+        var custom = monitor.Probe(DictationEngine.Custom);
+        output.WriteLine($"Live WeChatInput probe: {wechat}");
+        Assert.False(custom.Supported);
+    }
+
     private sealed class FakeAudioSink : IAudioSink
     {
         public bool IsPlaying => false;
@@ -164,11 +356,21 @@ public sealed class EtwAndControllerTests
 
     private sealed class FakeKeyInjector : IKeyInjector
     {
+        public int ClickCount { get; private set; }
+        public int DownCount { get; private set; }
+        public int ReleaseCount { get; private set; }
         public bool WarmUp() => true;
-        public bool SendClick(string shortcut) => true;
-        public bool SendDown(string shortcut) => true;
-        public bool Release() => true;
+        public bool SendClick(string shortcut) { ClickCount++; return true; }
+        public bool SendDown(string shortcut) { DownCount++; return true; }
+        public bool Release() { ReleaseCount++; return true; }
         public void Dispose() { }
+    }
+
+    private sealed class FakeDictationMonitor(DictationCaptureSnapshot initial) : IDictationStateMonitor
+    {
+        public DictationCaptureSnapshot Current { get; set; } = initial;
+        public DictationCaptureSnapshot Probe(DictationEngine engine) =>
+            engine == DictationEngine.Custom ? default : Current;
     }
 
     private sealed class FakeLink : IG9N9NLink

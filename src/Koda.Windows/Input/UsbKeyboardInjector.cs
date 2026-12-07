@@ -118,7 +118,7 @@ public sealed class UsbKeyboardInjector : IKeyInjector
     public bool SendClick(string shortcut)
     {
         if (!SendDown(shortcut)) return false;
-        HighResolutionDelay.Sleep(18);
+        HighResolutionDelay.Sleep(30);
         return Release();
     }
 

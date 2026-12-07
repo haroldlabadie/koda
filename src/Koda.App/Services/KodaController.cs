@@ -21,11 +21,38 @@ public sealed class KodaController : IDisposable
         int HoldThresholdMs,
         HashSet<G9N9NButton> PureSmartVoiceButtons);
 
+    private sealed class DictationSessionState
+    {
+        public readonly int Generation;
+        public readonly string Shortcut;
+        public readonly DictationTriggerStyle Style;
+        public readonly DictationEngine Engine;
+        public readonly long StartedTick;
+        public bool SawEngineActive;
+        public long InactiveSinceTick;
+        public long WrongMicSinceTick;
+        public bool WrongMicWarned;
+        public bool SuppressStopToggle;
+
+        public DictationSessionState(int generation, string shortcut, DictationTriggerStyle style, DictationEngine engine, long startedTick)
+        {
+            Generation = generation;
+            Shortcut = shortcut;
+            Style = style;
+            Engine = engine;
+            StartedTick = startedTick;
+        }
+    }
+
     private readonly ConfigStore _configStore;
     private readonly IAudioSink _audioSink;
     private readonly IG9N9NLink _link;
     private readonly G9N9NEtwReceiver _etw;
     private readonly IKeyInjector _keyInjector;
+    private readonly IDictationStateMonitor? _dictationMonitor;
+    private readonly int _dictationSyncPollMs;
+    private readonly int _dictationInactiveStopMs;
+    private readonly int _dictationStopGraceMs;
     private readonly VoiceKeyGuard _keyGuard;
     private readonly Dispatcher _dispatcher;
     private readonly GestureEngine _gestures;
@@ -36,9 +63,10 @@ public sealed class KodaController : IDisposable
     private readonly HashSet<G9N9NButton> _fastStopConsumedButtons = [];
 
     private readonly object _dictationLock = new();
-    private bool _dictationActive;
-    private string? _dictationShortcut;
-    private DictationTriggerStyle _dictationStyle;
+    private int _dictationGen;
+    private DictationSessionState? _activeDictation;
+    private System.Threading.Timer? _dictationSyncTimer;
+    private int _dictationPollInFlight;
     private Task _dictationQueue = Task.CompletedTask;
 
     private CancellationTokenSource? _reconnectCts;
@@ -79,13 +107,21 @@ public sealed class KodaController : IDisposable
         IG9N9NLink link,
         G9N9NEtwReceiver etw,
         IKeyInjector keyInjector,
-        Dispatcher dispatcher)
+        Dispatcher dispatcher,
+        IDictationStateMonitor? dictationMonitor = null,
+        int dictationSyncPollMs = 250,
+        int dictationInactiveStopMs = 700,
+        int dictationStopGraceMs = 1000)
     {
         _configStore = configStore;
         _audioSink = audioSink;
         _link = link;
         _etw = etw;
         _keyInjector = keyInjector;
+        _dictationMonitor = dictationMonitor;
+        _dictationSyncPollMs = Math.Max(20, dictationSyncPollMs);
+        _dictationInactiveStopMs = Math.Max(50, dictationInactiveStopMs);
+        _dictationStopGraceMs = Math.Max(0, dictationStopGraceMs);
         _dispatcher = dispatcher;
         _keyGuard = new VoiceKeyGuard(() => _link.Phase is VoicePhase.Opening or VoicePhase.Streaming or VoicePhase.Draining);
         _gestures = new GestureEngine(ScheduleOnDispatcher, ExecuteAction);
@@ -115,7 +151,8 @@ public sealed class KodaController : IDisposable
         var link = new G9N9NBluetoothLink(sink);
         var etw = new G9N9NEtwReceiver();
         var injector = new UsbKeyboardInjector();
-        return new KodaController(store, sink, link, etw, injector, dispatcher);
+        var dictationMonitor = new WasapiDictationMonitor();
+        return new KodaController(store, sink, link, etw, injector, dispatcher, dictationMonitor);
     }
 
     public void StartBackgroundServices()
@@ -328,18 +365,43 @@ public sealed class KodaController : IDisposable
         if (string.IsNullOrEmpty(shortcut)) return;
 
         bool isHoldStyle = voice.TriggerStyle == DictationTriggerStyle.HoldToTalk;
+        DictationEngine engine = voice.Engine;
         lock (_dictationLock)
         {
-            if (_dictationActive) return;
-            _dictationActive = true;
-            _dictationShortcut = shortcut;
-            _dictationStyle = voice.TriggerStyle;
+            if (_activeDictation != null) return;
+            var session = new DictationSessionState(++_dictationGen, shortcut, voice.TriggerStyle, engine, Environment.TickCount64);
+            _activeDictation = session;
             _keyGuard.BeginShortcutHold(shortcut, isHoldStyle);
             _dictationQueue = _dictationQueue.ContinueWith(_ =>
             {
                 if (_disposed) return;
-                if (isHoldStyle) _keyInjector.SendDown(shortcut);
-                else _keyInjector.SendClick(shortcut);
+                if (isHoldStyle)
+                {
+                    _keyInjector.SendDown(shortcut);
+                    return;
+                }
+
+                bool skipStartClick = false;
+                if (_dictationMonitor != null)
+                {
+                    var snap = SafeProbeDictation(engine);
+                    if (snap.Supported && snap.EngineActiveAny)
+                    {
+                        skipStartClick = true;
+                        lock (_dictationLock)
+                        {
+                            session.SawEngineActive = true;
+                        }
+                        KodaLog.Info("Controller", $"Dictation engine ({engine}) is already active; skipping start toggle shortcut to stay in sync");
+                    }
+                }
+
+                if (!skipStartClick)
+                {
+                    _keyInjector.SendClick(shortcut);
+                }
+
+                StartDictationSyncTimer(session);
             }, TaskScheduler.Default);
         }
     }
@@ -360,24 +422,58 @@ public sealed class KodaController : IDisposable
 
     private Task ReleaseDictationIfHeld()
     {
-        string? shortcut;
-        DictationTriggerStyle style;
+        DictationSessionState? session;
         Task pending;
         lock (_dictationLock)
         {
-            if (!_dictationActive) return _dictationQueue;
-            _dictationActive = false;
-            shortcut = _dictationShortcut;
-            style = _dictationStyle;
-            _dictationShortcut = null;
+            _dictationSyncTimer?.Dispose();
+            _dictationSyncTimer = null;
+
+            session = _activeDictation;
+            if (session == null) return _dictationQueue;
+            _activeDictation = null;
+
             _dictationQueue = _dictationQueue.ContinueWith(_ =>
             {
                 try
                 {
-                    if (!string.IsNullOrEmpty(shortcut))
+                    if (!string.IsNullOrEmpty(session.Shortcut))
                     {
-                        if (style == DictationTriggerStyle.HoldToTalk) _keyInjector.Release();
-                        else _keyInjector.SendClick(shortcut);
+                        if (session.Style == DictationTriggerStyle.HoldToTalk)
+                        {
+                            _keyInjector.Release();
+                        }
+                        else
+                        {
+                            bool suppressStop;
+                            bool sawEngineActive;
+                            lock (_dictationLock)
+                            {
+                                suppressStop = session.SuppressStopToggle;
+                                sawEngineActive = session.SawEngineActive;
+                            }
+
+                            if (!suppressStop)
+                            {
+                                bool shouldSendStop = true;
+                                if (_dictationMonitor != null)
+                                {
+                                    var snap = SafeProbeDictation(session.Engine);
+                                    long elapsedMs = Environment.TickCount64 - session.StartedTick;
+                                    if (snap.Supported && !snap.EngineActiveAny &&
+                                        (sawEngineActive || (snap.EnginePresent && elapsedMs >= _dictationStopGraceMs)))
+                                    {
+                                        shouldSendStop = false;
+                                        KodaLog.Info("Controller", $"Dictation engine ({session.Engine}) is already inactive; skipping stop toggle shortcut to avoid state inversion");
+                                    }
+                                }
+
+                                if (shouldSendStop)
+                                {
+                                    _keyInjector.SendClick(session.Shortcut);
+                                }
+                            }
+                        }
                     }
                 }
                 finally
@@ -388,6 +484,125 @@ public sealed class KodaController : IDisposable
             pending = _dictationQueue;
         }
         return pending;
+    }
+
+    internal Task WaitForDictationQueueAsync()
+    {
+        lock (_dictationLock) return _dictationQueue;
+    }
+
+    private void StartDictationSyncTimer(DictationSessionState session)
+    {
+        if (_dictationMonitor == null) return;
+        lock (_dictationLock)
+        {
+            if (_disposed || !ReferenceEquals(_activeDictation, session)) return;
+            _dictationSyncTimer?.Dispose();
+            _dictationSyncTimer = new System.Threading.Timer(
+                _ => PollDictationSync(session),
+                null,
+                _dictationSyncPollMs,
+                _dictationSyncPollMs);
+        }
+    }
+
+    private void PollDictationSync(DictationSessionState session)
+    {
+        if (Interlocked.Exchange(ref _dictationPollInFlight, 1) != 0) return;
+        try
+        {
+            lock (_dictationLock)
+            {
+                if (_disposed || !ReferenceEquals(_activeDictation, session)) return;
+            }
+
+            var snap = SafeProbeDictation(session.Engine);
+            if (!snap.Supported)
+            {
+                lock (_dictationLock)
+                {
+                    if (ReferenceEquals(_activeDictation, session))
+                    {
+                        _dictationSyncTimer?.Dispose();
+                        _dictationSyncTimer = null;
+                    }
+                }
+                return;
+            }
+
+            bool warnWrongMic = false;
+            bool autoStopLink = false;
+            long now = Environment.TickCount64;
+
+            lock (_dictationLock)
+            {
+                if (_disposed || !ReferenceEquals(_activeDictation, session)) return;
+
+                if (snap.EngineActiveAny)
+                {
+                    session.SawEngineActive = true;
+                    session.InactiveSinceTick = 0;
+
+                    if (!snap.EngineActiveOnCable)
+                    {
+                        if (session.WrongMicSinceTick == 0)
+                        {
+                            session.WrongMicSinceTick = now;
+                        }
+                        else if (!session.WrongMicWarned && now - session.WrongMicSinceTick >= 1200)
+                        {
+                            session.WrongMicWarned = true;
+                            warnWrongMic = true;
+                        }
+                    }
+                    else
+                    {
+                        session.WrongMicSinceTick = 0;
+                    }
+                }
+                else
+                {
+                    session.WrongMicSinceTick = 0;
+                    if (session.SawEngineActive)
+                    {
+                        if (session.InactiveSinceTick == 0)
+                        {
+                            session.InactiveSinceTick = now;
+                        }
+                        else if (now - session.InactiveSinceTick >= _dictationInactiveStopMs)
+                        {
+                            session.SuppressStopToggle = true;
+                            _dictationSyncTimer?.Dispose();
+                            _dictationSyncTimer = null;
+                            autoStopLink = true;
+                        }
+                    }
+                }
+            }
+
+            if (warnWrongMic)
+            {
+                KodaLog.Warn("Controller", $"Dictation engine ({session.Engine}) is capturing from a non-VB-CABLE microphone");
+                NoticeRaised?.Invoke("检测到语音输入法未使用 CABLE Output 麦克风，可能导致输入声音太小，请在系统或输入法中切换麦克风为 CABLE Output");
+            }
+
+            if (autoStopLink)
+            {
+                KodaLog.Info("Controller", $"Dictation engine ({session.Engine}) stopped capturing externally; stopping Koda voice session to stay in sync");
+                _ = _link.StopVoiceAsync();
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _dictationPollInFlight, 0);
+        }
+    }
+
+    private DictationCaptureSnapshot SafeProbeDictation(DictationEngine engine)
+    {
+        if (_dictationMonitor == null) return default;
+        try { return _dictationMonitor.Probe(engine); }
+        catch { return default; }
     }
 
     /// <summary>

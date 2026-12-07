@@ -338,6 +338,21 @@ public partial class App : Application
             Assert(trayWin.StatusLabel.Text.Contains("G9N9N"), "TrayMenuWindow status label mismatch");
             trayWin.Close();
 
+            // Verify TrayIconManager uses a fixed Koda icon that never changes across states
+            using (var trayMgr = new TrayIconManager())
+            {
+                var initialIcon = trayMgr.CurrentIcon;
+                Assert(initialIcon != null && initialIcon.Width > 0 && initialIcon.Height > 0, "Tray icon failed to load");
+                trayMgr.UpdateState(Koda.Core.Interfaces.ConnectionState.Connecting, recording: false, mappingEnabled: true);
+                Assert(ReferenceEquals(initialIcon, trayMgr.CurrentIcon), "Tray icon must remain fixed while connecting");
+                trayMgr.UpdateState(Koda.Core.Interfaces.ConnectionState.Connected, recording: false, mappingEnabled: true);
+                Assert(ReferenceEquals(initialIcon, trayMgr.CurrentIcon), "Tray icon must remain fixed when connected");
+                trayMgr.UpdateState(Koda.Core.Interfaces.ConnectionState.Connected, recording: true, mappingEnabled: true);
+                Assert(ReferenceEquals(initialIcon, trayMgr.CurrentIcon), "Tray icon must remain fixed while recording");
+                trayMgr.UpdateState(Koda.Core.Interfaces.ConnectionState.Error, recording: false, mappingEnabled: false);
+                Assert(ReferenceEquals(initialIcon, trayMgr.CurrentIcon), "Tray icon must remain fixed on error");
+            }
+
             // 8. Verify Close behavior when MinimizeToTrayOnClose = true (hides, doesn't exit, can re-show)
             ctrl.ConfigStore.Update(c => c.MinimizeToTrayOnClose = true);
             win.BtnClose.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
