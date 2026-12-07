@@ -65,7 +65,7 @@
                             ToolTip="遥控器连接状态">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse x:Name="HeaderBleDot" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,7,0" />
-                            <TextBlock x:Name="HeaderRemoteText" Text="未连接 G9N9N"
+                            <TextBlock x:Name="HeaderRemoteText" Text="未连接遥控器"
                                        FontSize="11.5" Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
                             <TextBlock x:Name="HeaderMetaText" Text=""
                                        FontFamily="{StaticResource SansFont}" FontSize="11.5"
@@ -244,7 +244,7 @@
                                                FontSize="12" Foreground="{DynamicResource InkMuted}" Margin="0,5,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
 
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" ToolTip="控制全部自定义按键映射（不影响物理语音键）">
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" ToolTip="控制全部自定义按键映射（不影响遥控器自带语音键）">
                                     <TextBlock Text="全局按键映射" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" />
                                     <CheckBox x:Name="ToggleMapping" Style="{StaticResource PillToggle}" IsChecked="True" Checked="OnMappingToggleChanged" Unchecked="OnMappingToggleChanged" />
                                 </StackPanel>
@@ -341,7 +341,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="SmartVoiceHintText"
-                                           Text="仅将「单击」设为智能语音（双击和长按留空）时自动启用极速开麦：短按开启/关闭免提，长按松手即停。"
+                                           Text="仅将「单击」设为智能语音（双击和长按留空）时自动启用极速开麦：按一下开始/停止说话，按住说话松手即停。"
                                            FontSize="11.5" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
                                 <Button Grid.Column="1" x:Name="BtnResetBindings" Content="恢复默认" Style="{StaticResource GhostButton}" Click="OnResetBindingsClick" />
                             </Grid>
@@ -388,11 +388,11 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="输入法唤起方式" Style="{StaticResource FieldLabel}"
-                                                   ToolTip="对应电脑端输入法软件本身的键盘规则，不影响遥控器的短按免提与长按松停" />
+                                                   ToolTip="对应电脑端输入法自身的快捷键规则，不影响遥控器手势" />
                                         <ComboBox x:Name="ComboTriggerStyle" Grid.Column="1" Style="{StaticResource StudioComboBox}" SelectionChanged="OnVoiceSettingChanged" />
                                     </Grid>
 
-                                    <TextBlock Text="提示：以上是电脑端输入法软件本身的键盘规则（微信输入法为按一下开/关），不影响遥控器手势；遥控器始终同时支持短按免提与长按松停。"
+                                    <TextBlock Text="提示：以上是电脑端输入法软件本身的快捷键规则（微信输入法为按一下开/关），不影响遥控器手势；遥控器始终同时支持按一下说话与按住说话。"
                                                FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="120,10,0,0" />
                                 </StackPanel>
                             </Border>
@@ -426,7 +426,7 @@
                                             <ColumnDefinition Width="64" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="长按判定时长" Style="{StaticResource FieldLabel}"
-                                                   ToolTip="按住超过该时间松手会立即结束录音，短于该时间则进入免提录音" />
+                                                   ToolTip="按住超过该时长视为「按住说话」（松手即停），短于该时长视为「按一下说话」（再按一下停止）" />
                                         <Slider x:Name="SliderHoldMs" Grid.Column="1" Style="{StaticResource StudioSlider}"
                                                 Minimum="300" Maximum="1000" Value="550" TickFrequency="50" IsSnapToTickEnabled="True"
                                                 ValueChanged="OnHoldSliderChanged" />
@@ -447,40 +447,22 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Reliability & HUD Switches -->
+                            <!-- Reliability Switch -->
                             <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}"
                                     BorderThickness="1" CornerRadius="10" Padding="22">
-                                <StackPanel>
-                                    <Grid Margin="0,0,0,14">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Margin="0,0,16,0">
-                                            <TextBlock Text="无声异常自动恢复" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                            <TextBlock Text="开始录音后若收不到声音或虚拟麦克风被静音，自动重新激活麦克风，不打断当前语音输入"
-                                                       FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <CheckBox x:Name="ToggleSilentHeal" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="True"
-                                                  Checked="OnVoiceSwitchChanged" Unchecked="OnVoiceSwitchChanged" />
-                                    </Grid>
-
-                                    <Border Height="1" Background="{DynamicResource BorderHairline}" Margin="0,0,0,14" />
-
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Margin="0,0,16,0">
-                                            <TextBlock Text="桌面悬浮录音条" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                            <TextBlock Text="在屏幕底部显示 Koda 自带的录音状态和音量条。微信输入法、豆包输入法本身会弹出录音图标，一般不用打开；仅在没有录音提示的软件下开启。"
-                                                       FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <CheckBox x:Name="ToggleVoiceHud" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="False"
-                                                  Checked="OnVoiceSwitchChanged" Unchecked="OnVoiceSwitchChanged" />
-                                    </Grid>
-                                </StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,16,0">
+                                        <TextBlock Text="无声异常自动恢复" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                        <TextBlock Text="开始录音后若收不到声音或虚拟麦克风被静音，自动重新激活麦克风，不打断当前语音输入"
+                                                   FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <CheckBox x:Name="ToggleSilentHeal" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="True"
+                                              Checked="OnVoiceSwitchChanged" Unchecked="OnVoiceSwitchChanged" />
+                                </Grid>
                             </Border>
                         </StackPanel>
                     </ScrollViewer>

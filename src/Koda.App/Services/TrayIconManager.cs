@@ -55,8 +55,8 @@ public sealed class TrayIconManager : IDisposable
             ? "Koda · 正在录音"
             : connectionState switch
             {
-                ConnectionState.Connected => "Koda · 已连接 G9N9N",
-                ConnectionState.Connecting => "Koda · 正在连接 G9N9N",
+                ConnectionState.Connected => "Koda · 已连接遥控器",
+                ConnectionState.Connecting => "Koda · 正在连接遥控器",
                 ConnectionState.Error => "Koda · 遥控器连接故障",
                 _ => "Koda · 未连接遥控器"
             };

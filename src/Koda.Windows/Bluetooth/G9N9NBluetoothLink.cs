@@ -247,7 +247,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 service.Dispose();
                 session?.Dispose();
                 device.Dispose();
-                SetConnectionFailure(ConnectionState.Error, "ATVV 特征值不完整");
+                SetConnectionFailure(ConnectionState.Error, "遥控器语音通道不完整");
                 return false;
             }
 
@@ -281,7 +281,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (capWrite != GattCommunicationStatus.Success)
             {
                 await DisconnectAsync().ConfigureAwait(false);
-                SetConnectionFailure(ConnectionState.Error, "ATVV 能力协商发送失败");
+                SetConnectionFailure(ConnectionState.Error, "遥控器语音初始化失败");
                 return false;
             }
 
@@ -290,7 +290,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (caps == null)
             {
                 await DisconnectAsync().ConfigureAwait(false);
-                SetConnectionFailure(ConnectionState.Error, "ATVV 能力协商超时");
+                SetConnectionFailure(ConnectionState.Error, "遥控器语音初始化超时");
                 return false;
             }
 
@@ -1025,7 +1025,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if ((_awaitingRenewal || _awaitingSilentHeal) && now - _renewalSentTick > RenewalTimeoutMs)
             {
                 triggerStop = true;
-                stopReason = "音频窗口续期/恢复超时";
+                stopReason = "蓝牙音频保活超时";
             }
             else if (AutoStopMinutes > 0 && now - _streamingStartedTick > AutoStopMinutes * 60_000L)
             {

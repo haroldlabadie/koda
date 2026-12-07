@@ -35,7 +35,6 @@ public partial class MainWindow : Window
     }
 
     private readonly KodaController _controller;
-    private readonly VoiceHudWindow _hud;
     private readonly DispatcherTimer _noticeTimer;
     private readonly ShortcutRecorder _shortcutRecorder = new();
     private bool _suppressUiEvents;
@@ -44,10 +43,9 @@ public partial class MainWindow : Window
 
     public event Action? ExitRequested;
 
-    public MainWindow(KodaController controller, VoiceHudWindow hud)
+    public MainWindow(KodaController controller)
     {
         _controller = controller;
-        _hud = hud;
         _suppressUiEvents = true;
         InitializeComponent();
 
@@ -142,28 +140,28 @@ public partial class MainWindow : Window
 
         ComboNativeVoiceMode.ItemsSource = new ChoiceItem<NativeVoiceMode>[]
         {
-            new(NativeVoiceMode.SmartToggle, "智能切换（短按免提开关 / 长按松手即停）"),
-            new(NativeVoiceMode.HoldToTalk, "纯按住说话（按住录音，松手立即停止）")
+            new(NativeVoiceMode.SmartToggle, "智能语音（按一下说话 / 按住说话）"),
+            new(NativeVoiceMode.HoldToTalk, "按住说话")
         };
 
         ComboEngine.ItemsSource = new ChoiceItem<DictationEngine>[]
         {
             new(DictationEngine.WeChatInput, "微信输入法"),
             new(DictationEngine.DoubaoInput, "豆包输入法"),
-            new(DictationEngine.WindowsDictation, "Windows 系统听写"),
+            new(DictationEngine.WindowsDictation, "Windows 语音输入"),
             new(DictationEngine.Custom, "其他自定义软件")
         };
 
         ComboTriggerStyle.ItemsSource = new ChoiceItem<DictationTriggerStyle>[]
         {
-            new(DictationTriggerStyle.ClickToToggle, "按一下开始、再按一下结束（微信输入法 / 系统听写）"),
+            new(DictationTriggerStyle.ClickToToggle, "按一下开始、再按一下结束（微信输入法 / 系统语音输入）"),
             new(DictationTriggerStyle.HoldToTalk, "录音期间持续按住快捷键（豆包输入法）")
         };
 
         ComboAutoStop.ItemsSource = new ChoiceItem<int>[]
         {
             new(2, "2 分钟"),
-            new(5, "5 分钟（推荐）"),
+            new(5, "5 分钟"),
             new(10, "10 分钟"),
             new(0, "不限制时长")
         };
@@ -211,7 +209,6 @@ public partial class MainWindow : Window
     {
         double maxW = LiveLevelTrack.ActualWidth > 0 ? LiveLevelTrack.ActualWidth : 108;
         LiveLevelFill.Width = Math.Clamp(lvl, 0f, 1f) * maxW;
-        if (_hud.IsVisible) _hud.UpdateLevel(lvl);
     });
     private void OnControllerVoicePhaseChanged(VoicePhase phase) => Dispatcher.BeginInvoke(() => OnVoicePhaseUpdated(phase));
     private void OnControllerNoticeRaised(string msg) => Dispatcher.BeginInvoke(() => ShowNotice(msg));
@@ -274,7 +271,6 @@ public partial class MainWindow : Window
             LabelHoldValue.Text = $"{cfg.Voice.HoldThresholdMs} ms";
             SelectChoice(ComboAutoStop, cfg.Voice.AutoStopMinutes);
             ToggleSilentHeal.IsChecked = cfg.Voice.AutoRecoverSilentStream;
-            ToggleVoiceHud.IsChecked = cfg.ShowVoiceHud;
             ToggleStartup.IsChecked = StartupRegistry.IsEnabled();
             ToggleTrayClose.IsChecked = cfg.MinimizeToTrayOnClose;
             UpdateCloseButtonTooltip(cfg.MinimizeToTrayOnClose);
@@ -309,12 +305,14 @@ public partial class MainWindow : Window
                 PanelAssistantInfo.Visibility = Visibility.Visible;
                 PanelButtonEditor.Visibility = Visibility.Collapsed;
                 FastPathChip.Visibility = Visibility.Collapsed;
-                SelectedBtnSub.Text = "遥控器自带语音键 · 仅支持设置语音触发方式（不可改作其他快捷键）";
+                SmartVoiceHintText.Visibility = Visibility.Collapsed;
+                SelectedBtnSub.Text = "遥控器自带语音键，不可改作其他快捷键";
                 return;
             }
 
             PanelAssistantInfo.Visibility = Visibility.Collapsed;
             PanelButtonEditor.Visibility = Visibility.Visible;
+            SmartVoiceHintText.Visibility = Visibility.Visible;
 
             var binding = _controller.Config.GetOrCreateBinding(button);
             FastPathChip.Visibility = binding.IsPureSmartVoice ? Visibility.Visible : Visibility.Collapsed;
@@ -594,7 +592,7 @@ public partial class MainWindow : Window
         _controller.ResetBindingsToDefault();
         RemoteCanvas.UpdateFromConfig(_controller.Config);
         SelectButton(RemoteCanvas.SelectedButton);
-        ShowNotice("已恢复 G9N9N 默认按键映射");
+        ShowNotice("已恢复默认按键映射");
     }
 
     private void OnVoiceSettingChanged(object sender, SelectionChangedEventArgs e)
@@ -660,13 +658,10 @@ public partial class MainWindow : Window
     private void OnVoiceSwitchChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        bool showHud = ToggleVoiceHud.IsChecked == true;
         _controller.ConfigStore.Update(c =>
         {
             c.Voice.AutoRecoverSilentStream = ToggleSilentHeal.IsChecked == true;
-            c.ShowVoiceHud = showHud;
         });
-        if (!showHud) _hud.HideHud();
     }
 
     private void OnSystemSwitchChanged(object sender, RoutedEventArgs e)
@@ -719,12 +714,9 @@ public partial class MainWindow : Window
         RemoteCanvas.SetHardwareStatus(_controller.Link.IsReady, recording);
         UpdateRecordingVisuals(phase, _controller.Link.IsReady);
 
-        if (phase == VoicePhase.Streaming && _controller.Config.ShowVoiceHud)
-            _hud.ShowListening("聆听中");
-        else if (phase == VoicePhase.Idle)
+        if (phase == VoicePhase.Idle)
         {
             LiveLevelFill.Width = 0;
-            _hud.HideHud();
         }
     }
 
@@ -801,9 +793,9 @@ public partial class MainWindow : Window
         {
             HeaderRemoteText.Text = connState switch
             {
-                ConnectionState.Connecting => "正在连接 G9N9N…",
-                ConnectionState.Error => "连接故障",
-                _ => "未连接 G9N9N"
+                ConnectionState.Connecting => "正在连接遥控器…",
+                ConnectionState.Error => "遥控器连接故障",
+                _ => "未连接遥控器"
             };
             HeaderMetaText.Text = string.Empty;
             HeaderStatusPill.ToolTip = string.IsNullOrWhiteSpace(_controller.Link.ConnectionDetail)
@@ -898,7 +890,7 @@ public partial class MainWindow : Window
         if (!_controller.Link.IsReady)
             await _controller.ReconnectNowAsync();
         RefreshStatusUi();
-        ShowNotice($"自检完成：{_controller.AudioHealthDetail} · {(_controller.Link.IsReady ? "遥控器已连接" : "遥控器未连接")}");
+        ShowNotice($"检测完成：{_controller.AudioHealthDetail} · {(_controller.Link.IsReady ? "遥控器已连接" : "遥控器未连接")}");
     }
 
     private void OnOpenLogFolderClick(object sender, RoutedEventArgs e)

@@ -96,10 +96,10 @@ public static class G9N9NProtocol
 
     public static string GetDisplayName(G9N9NButton button) => button switch
     {
-        G9N9NButton.Up => "上方向",
-        G9N9NButton.Down => "下方向",
-        G9N9NButton.Left => "左方向",
-        G9N9NButton.Right => "右方向",
+        G9N9NButton.Up => "方向上",
+        G9N9NButton.Down => "方向下",
+        G9N9NButton.Left => "方向左",
+        G9N9NButton.Right => "方向右",
         G9N9NButton.Ok => "确认",
         G9N9NButton.Back => "返回",
         G9N9NButton.Assistant => "语音键",
@@ -108,7 +108,7 @@ public static class G9N9NProtocol
         G9N9NButton.YouTube => "YouTube",
         G9N9NButton.Netflix => "Netflix",
         G9N9NButton.Power => "电源",
-        G9N9NButton.Input => "信号源",
+        G9N9NButton.Input => "输入源",
         G9N9NButton.VolumeUp => "音量 +",
         G9N9NButton.VolumeDown => "音量 −",
         _ => "无"
@@ -214,7 +214,7 @@ public static class G9N9NProtocol
         G9N9NButton.Right => "方向右",
         G9N9NButton.Ok => "确认 (OK)",
         G9N9NButton.Back => "返回",
-        G9N9NButton.Assistant => "语音助手键",
+        G9N9NButton.Assistant => "语音键",
         G9N9NButton.Home => "主页",
         G9N9NButton.Mute => "静音",
         G9N9NButton.YouTube => "YouTube",

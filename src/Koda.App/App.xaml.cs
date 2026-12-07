@@ -25,7 +25,6 @@ public partial class App : Application
     private CancellationTokenSource? _ipcCts;
     private KodaController? _controller;
     private TrayIconManager? _tray;
-    private VoiceHudWindow? _hud;
     private MainWindow? _mainWindow;
     private bool _exiting;
 
@@ -73,8 +72,7 @@ public partial class App : Application
         _controller = KodaController.CreateLive(Dispatcher);
         ThemeManager.Apply(_controller.Config.Theme);
 
-        _hud = new VoiceHudWindow();
-        _mainWindow = new MainWindow(_controller, _hud);
+        _mainWindow = new MainWindow(_controller);
         _mainWindow.ExitRequested += ExitApplication;
         MainWindow = _mainWindow;
 
@@ -124,8 +122,7 @@ public partial class App : Application
         using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
 
         ThemeManager.Apply(AppThemeMode.Dark);
-        var hud = new VoiceHudWindow();
-        var win = new MainWindow(ctrl, hud)
+        var win = new MainWindow(ctrl)
         {
             Left = -20000,
             Top = -20000,
@@ -154,14 +151,6 @@ public partial class App : Application
         trayMenu.UpdateLayout();
         RenderVisualToPng(trayMenu, Path.Combine(outputDir, "tray-dark.png"));
 
-        hud.Left = -20000;
-        hud.Top = -20000;
-        hud.Show();
-        hud.UpdateLevel(0.68f);
-        FlushDispatcher();
-        hud.UpdateLayout();
-        RenderVisualToPng(hud, Path.Combine(outputDir, "hud.png"));
-
         // Switch live to Light Theme and capture every view
         ThemeManager.Apply(AppThemeMode.Light);
         FlushDispatcher();
@@ -177,13 +166,7 @@ public partial class App : Application
         trayMenu.UpdateLayout();
         RenderVisualToPng(trayMenu, Path.Combine(outputDir, "tray-light.png"));
 
-        hud.UpdateLevel(0.68f);
-        FlushDispatcher();
-        hud.UpdateLayout();
-        RenderVisualToPng(hud, Path.Combine(outputDir, "hud-light.png"));
-
         trayMenu.Close();
-        hud.Close();
         win.ForceExit();
         try { File.Delete(tempCfg); } catch { }
     }
@@ -204,8 +187,7 @@ public partial class App : Application
             using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
 
             ThemeManager.Apply(AppThemeMode.Dark);
-            var hud = new VoiceHudWindow();
-            var win = new MainWindow(ctrl, hud)
+            var win = new MainWindow(ctrl)
             {
                 Left = -20000,
                 Top = -20000,
@@ -221,8 +203,9 @@ public partial class App : Application
             // 1. Verify initial Remote tab state & Netflix selection
             Assert(win.SelectedBtnTitle.Text == "Netflix", $"Expected Netflix selected, got {win.SelectedBtnTitle.Text}");
             Assert(win.FastPathChip.Visibility == Visibility.Visible, "Expected FastPath chip visible on Netflix");
+            Assert(win.SmartVoiceHintText.Visibility == Visibility.Visible, "SmartVoiceHintText should be visible on regular buttons");
             Assert(win.PhaseBadgeText.Text == "就绪", $"PhaseBadgeText should sync from Link.IsReady, got '{win.PhaseBadgeText.Text}'");
-            Assert(win.RemoteCanvas.FindName("TopMicPort") != null, "TopMicPort must exist at top edge of remote");
+            Assert(win.RemoteCanvas.FindName("TopMicPort") == null, "TopMicPort must not be drawn on front face");
             Assert(win.RemoteCanvas.FindName("StatusLedDot") != null, "StatusLedDot must exist between Power and Input");
             Assert(win.RemoteCanvas.FindName("MicSlotPill") == null, "Legacy bottom MicSlotPill must be removed");
             Assert(win.HeaderRecordingPill.Visibility == Visibility.Collapsed, "HeaderRecordingPill must stay hidden while idle");
@@ -253,10 +236,12 @@ public partial class App : Application
                 {
                     Assert(win.PanelAssistantInfo.Visibility == Visibility.Visible, "Assistant panel should be visible");
                     Assert(win.PanelButtonEditor.Visibility == Visibility.Collapsed, "Editor panel should hide for Assistant");
+                    Assert(win.SmartVoiceHintText.Visibility == Visibility.Collapsed, "SmartVoiceHintText must hide for Assistant");
                 }
                 else
                 {
                     Assert(win.PanelButtonEditor.Visibility == Visibility.Visible, $"Editor panel should be visible for {btn}");
+                    Assert(win.SmartVoiceHintText.Visibility == Visibility.Visible, $"SmartVoiceHintText should show for {btn}");
                 }
             }
 
@@ -300,10 +285,10 @@ public partial class App : Application
             Assert(win.ToggleMapping.IsChecked == true, "ToggleMapping must re-sync when updated externally (e.g. Tray)");
             Assert(win.PanelButtonEditor.Opacity > 0.9, "Editor card opacity must restore when mapping re-enabled");
 
-            // 7. Verify Sliders & Voice tab settings (including default ShowVoiceHud=false and ShortcutRecorder sequential modifier capture)
+            // 7. Verify Sliders & Voice tab settings (including ShortcutRecorder sequential modifier capture)
             win.TabVoice.IsChecked = true;
             FlushDispatcher();
-            Assert(!ctrl.Config.ShowVoiceHud && win.ToggleVoiceHud.IsChecked == false, "ShowVoiceHud should default to false");
+            Assert(win.FindName("ToggleVoiceHud") == null, "Removed Voice HUD toggle must not exist");
             win.SliderGain.Value = 16;
             win.SliderHoldMs.Value = 700;
             FlushDispatcher();
@@ -342,14 +327,10 @@ public partial class App : Application
             trayWin.UpdateState(connected: true, recording: false, mappingEnabled: true);
             trayWin.Show();
             FlushDispatcher();
-            Assert(trayWin.StatusLabel.Text.Contains("G9N9N"), "TrayMenuWindow status label mismatch");
+            Assert(trayWin.StatusLabel.Text == "已连接遥控器", $"TrayMenuWindow status label mismatch: {trayWin.StatusLabel.Text}");
             Assert(trayWin.MenuSurface.Effect == null, "TrayMenuWindow content surface must not carry DropShadowEffect (causes blurry text)");
             Assert(trayWin.ShadowLayer.Effect != null && !trayWin.ShadowLayer.IsHitTestVisible, "TrayMenuWindow shadow must live on non-hit-testable sibling layer");
             trayWin.Close();
-
-            // Verify VoiceHudWindow shadow is isolated from text surface
-            Assert(hud.HudSurface.Effect == null, "VoiceHudWindow content surface must not carry DropShadowEffect");
-            Assert(hud.ShadowLayer.Effect != null && !hud.ShadowLayer.IsHitTestVisible, "VoiceHudWindow shadow must live on sibling layer");
 
             // Verify TrayIconManager uses a fixed Koda icon that never changes across states
             using (var trayMgr = new TrayIconManager())
@@ -385,7 +366,6 @@ public partial class App : Application
             FlushDispatcher();
             Assert(exitRaised, "Close with MinimizeToTrayOnClose=false must raise ExitRequested (no zombie process)");
 
-            hud.Close();
             win.ForceExit();
         }
         catch (Exception ex)
@@ -461,7 +441,6 @@ public partial class App : Application
     {
         if (_exiting) return;
         _exiting = true;
-        _hud?.Close();
         _mainWindow?.ForceExit();
         Shutdown(0);
     }

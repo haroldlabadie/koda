@@ -36,8 +36,8 @@ Generic Bluetooth remote utilities carry heavy multi-device abstraction and poor
   - Hardware-level USB/IP virtual keyboard injection via HIDMaestro (`HIDMaestro.Core.dll`), with automatic Win32 `SendInput` fallback.
 - **Minimalist Native Interface (Dark & Light Themes)**
   - Instant one-click **Dark** (Matte Charcoal) and **Light** (Snow & Warm Alabaster) themes with persisted preference.
-  - Interactive 1:1 sculpted G9N9N hardware canvas matching physical proportions and microphone slot placement, with live button highlight and subsystem telemetry.
-  - Click-through, non-focus-stealing bottom-center voice HUD pill and system tray residency.
+  - Interactive 1:1 sculpted G9N9N hardware canvas with live button highlight and subsystem telemetry.
+  - Native system tray residency with quick status and mapping controls.
 
 <p align="center">
   <img src="docs/images/voice.png" width="405" alt="Koda voice channel view" />
@@ -85,7 +85,7 @@ Output is written to `publish\win-x64\Koda.exe`.
 src/
 ├── Koda.Core/      # G9N9N HID & ATVV protocol, IMA-ADPCM + FIR DSP, GestureEngine, ConfigStore
 ├── Koda.Windows/   # WinRT BLE ATVV link, 4ms BthPort ETW, VB-CABLE WASAPI sink, USB/IP & Win32 input
-├── Koda.App/       # WPF studio interface, interactive G9N9N canvas, click-through Voice HUD, tray
+├── Koda.App/       # WPF studio interface, interactive G9N9N canvas, system tray
 └── Koda.Tests/     # xUnit test suite (protocol, audio DSP, gesture timing, ETW binding, controller)
 scripts/
 ├── generate-icon.ps1

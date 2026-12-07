@@ -164,7 +164,7 @@ public static class ActionCatalog
         new(ActionKind.None, ActionCategory.Keys, "无操作"),
         new(ActionKind.RepeatSingleClick, ActionCategory.Keys, "按住连发（重复单击操作）"),
 
-        new(ActionKind.SmartVoice, ActionCategory.Voice, "智能语音（短按免提 / 长按松停）"),
+        new(ActionKind.SmartVoice, ActionCategory.Voice, "智能语音（按一下说话 / 按住说话）"),
 
         new(ActionKind.Enter, ActionCategory.Keys, "回车 (Enter)", "Enter", CanRepeat: true),
         new(ActionKind.CtrlEnter, ActionCategory.Keys, "发送 (Ctrl+Enter)", "Ctrl+Enter"),
@@ -205,8 +205,8 @@ public static class ActionCatalog
         new(ActionKind.ShowDesktop, ActionCategory.System, "显示桌面 (Win+D)", "Win+D"),
         new(ActionKind.CloseWindow, ActionCategory.System, "关闭窗口 (Alt+F4)", "Alt+F4"),
         new(ActionKind.MinimizeWindow, ActionCategory.System, "最小化当前窗口"),
-        new(ActionKind.DesktopLeft, ActionCategory.System, "左侧桌面 (Ctrl+Win+Left)", "Ctrl+Win+Left"),
-        new(ActionKind.DesktopRight, ActionCategory.System, "右侧桌面 (Ctrl+Win+Right)", "Ctrl+Win+Right"),
+        new(ActionKind.DesktopLeft, ActionCategory.System, "左侧桌面 (Ctrl+Win+←)", "Ctrl+Win+Left"),
+        new(ActionKind.DesktopRight, ActionCategory.System, "右侧桌面 (Ctrl+Win+→)", "Ctrl+Win+Right"),
         new(ActionKind.Screenshot, ActionCategory.System, "截图 (Win+Shift+S)", "Win+Shift+S"),
         new(ActionKind.LockScreen, ActionCategory.System, "锁定屏幕"),
 

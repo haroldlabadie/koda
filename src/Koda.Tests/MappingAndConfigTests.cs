@@ -2,6 +2,7 @@ using System.IO;
 using Koda.Core.Config;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
+using Koda.Windows.Input;
 using Xunit;
 
 namespace Koda.Tests;
@@ -170,5 +171,34 @@ public sealed class MappingAndConfigTests
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void ConfigStore_IgnoresRemovedLegacyShowVoiceHudField()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"koda-legacy-{Guid.NewGuid():N}");
+        string path = Path.Combine(tempDir, "config.json");
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            File.WriteAllText(path, """{"SchemaVersion":1,"ShowVoiceHud":true,"Theme":"Light"}""");
+            var store = new ConfigStore(path);
+            Assert.Equal(AppThemeMode.Light, store.Current.Theme);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("Ctrl+Shift+[", (ushort)0xDB)]
+    [InlineData("Ctrl+Shift+]", (ushort)0xDD)]
+    public void ShortcutParser_ParsesBracketShortcuts(string shortcut, ushort expectedMainVk)
+    {
+        Assert.True(Win32InputSender.TryParseShortcut(shortcut, out var mods, out ushort mainKey));
+        Assert.Contains(Win32InputSender.VK_LCONTROL, mods);
+        Assert.Contains(Win32InputSender.VK_LSHIFT, mods);
+        Assert.Equal(expectedMainVk, mainKey);
     }
 }

@@ -132,10 +132,10 @@ public partial class TrayMenuWindow : Window
             };
             StatusLabel.Text = _connectionState switch
             {
-                ConnectionState.Connected => "已连接 G9N9N",
-                ConnectionState.Connecting => "正在连接 G9N9N…",
+                ConnectionState.Connected => "已连接遥控器",
+                ConnectionState.Connecting => "正在连接遥控器…",
                 ConnectionState.Error => "遥控器连接故障",
-                _ => "未连接 G9N9N"
+                _ => "未连接遥控器"
             };
         }
 

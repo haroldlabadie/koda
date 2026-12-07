@@ -53,12 +53,6 @@
                 Background="{DynamicResource RemoteShellBg}">
 
             <Canvas Width="148" Height="454">
-                <!-- Authentic G9N9N top-edge microphone pinhole (located on top front rim above D-pad Up) -->
-                <Border x:Name="TopMicPort" Width="12" Height="3" Canvas.Left="68" Canvas.Top="3.5"
-                        CornerRadius="1.5"
-                        Background="{DynamicResource RemoteLedIdle}"
-                        ToolTip="麦克风拾音孔（机身顶端侧面）" />
-
                 <!-- Full-width recessed circular D-pad flush to the top arch -->
                 <Ellipse Width="130" Height="130" Canvas.Left="9" Canvas.Top="10"
                          Fill="{DynamicResource RemoteDishBg}"
@@ -118,7 +112,7 @@
                         Background="{DynamicResource RemoteAssistantFill}"
                         BorderBrush="{DynamicResource RemoteAssistantBorder}"
                         BorderThickness="1"
-                        Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Assistant" ToolTip="语音助手（物理键）">
+                        Cursor="Hand" MouseLeftButtonDown="OnButtonClick" Tag="Assistant" ToolTip="语音键（遥控器自带）">
                     <!-- Signature 4-dot Google Assistant geometric mark -->
                     <Canvas Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Ellipse Width="7.2" Height="7.2" Canvas.Left="1.4" Canvas.Top="2.8" Fill="{DynamicResource RemoteAssistantGlyph}" />
