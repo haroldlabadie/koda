@@ -152,7 +152,7 @@ public sealed class KodaController : IDisposable
             StateChanged?.Invoke();
         };
         _etw.DeviceDisconnected += addr => { _ = _link.DisconnectAsync(); };
-        _etw.RedactedPacketDetected += _ => NoticeRaised?.Invoke("Windows 隐藏了按键报文，请重启蓝牙适配器或重启电脑以使 BthPort 注册表生效");
+        _etw.RedactedPacketDetected += _ => NoticeRaised?.Invoke("Windows 拦截了遥控器按键信号，请重启蓝牙或重启电脑以使设置生效");
         _etw.UnexpectedStop += OnEtwUnexpectedStop;
 
         if (_bleWatcher != null)
@@ -372,7 +372,7 @@ public sealed class KodaController : IDisposable
             if (attempt > 5)
             {
                 KodaLog.Warn("Controller", $"ETW auto-recovery paused after {attempt - 1} attempts ({reason})");
-                NoticeRaised?.Invoke("按键监听（ETW）异常停止且自动恢复未成功，请点击「重连」或重启 Koda");
+                NoticeRaised?.Invoke("按键监听意外中断且自动恢复失败，请点击「重连」或重启 Koda");
                 return false;
             }
 

@@ -119,7 +119,7 @@ public partial class TrayMenuWindow : Window
         if (_recording)
         {
             StatusDot.Fill = Res("AccentBrush");
-            StatusLabel.Text = "正在录音 · 16 kHz";
+            StatusLabel.Text = "正在录音";
         }
         else
         {

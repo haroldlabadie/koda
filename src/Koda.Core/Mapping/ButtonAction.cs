@@ -162,7 +162,7 @@ public static class ActionCatalog
     public static readonly IReadOnlyList<ActionDescriptor> All =
     [
         new(ActionKind.None, ActionCategory.Keys, "无操作"),
-        new(ActionKind.RepeatSingleClick, ActionCategory.Keys, "连发单击"),
+        new(ActionKind.RepeatSingleClick, ActionCategory.Keys, "按住连发（重复单击操作）"),
 
         new(ActionKind.SmartVoice, ActionCategory.Voice, "智能语音（短按免提 / 长按松停）"),
 
@@ -171,7 +171,7 @@ public static class ActionCatalog
         new(ActionKind.ShiftEnter, ActionCategory.Keys, "换行 (Shift+Enter)", "Shift+Enter"),
         new(ActionKind.Escape, ActionCategory.Keys, "取消 (Esc)", "Escape"),
         new(ActionKind.Space, ActionCategory.Keys, "空格 (Space)", "Space", CanRepeat: true),
-        new(ActionKind.Tab, ActionCategory.Keys, "Tab", "Tab", CanRepeat: true),
+        new(ActionKind.Tab, ActionCategory.Keys, "制表符 (Tab)", "Tab", CanRepeat: true),
         new(ActionKind.Backspace, ActionCategory.Keys, "退格 (Backspace)", "Backspace", CanRepeat: true),
         new(ActionKind.DeleteLine, ActionCategory.Keys, "删除整行"),
         new(ActionKind.Copy, ActionCategory.Keys, "复制 (Ctrl+C)", "Ctrl+C"),
@@ -184,10 +184,10 @@ public static class ActionCatalog
         new(ActionKind.Find, ActionCategory.Keys, "查找 (Ctrl+F)", "Ctrl+F"),
         new(ActionKind.Refresh, ActionCategory.Keys, "刷新 (Ctrl+R)", "Ctrl+R"),
 
-        new(ActionKind.ArrowUp, ActionCategory.Navigation, "方向上", "Up", CanRepeat: true),
-        new(ActionKind.ArrowDown, ActionCategory.Navigation, "方向下", "Down", CanRepeat: true),
-        new(ActionKind.ArrowLeft, ActionCategory.Navigation, "方向左", "Left", CanRepeat: true),
-        new(ActionKind.ArrowRight, ActionCategory.Navigation, "方向右", "Right", CanRepeat: true),
+        new(ActionKind.ArrowUp, ActionCategory.Navigation, "方向上 (↑)", "Up", CanRepeat: true),
+        new(ActionKind.ArrowDown, ActionCategory.Navigation, "方向下 (↓)", "Down", CanRepeat: true),
+        new(ActionKind.ArrowLeft, ActionCategory.Navigation, "方向左 (←)", "Left", CanRepeat: true),
+        new(ActionKind.ArrowRight, ActionCategory.Navigation, "方向右 (→)", "Right", CanRepeat: true),
         new(ActionKind.PageUp, ActionCategory.Navigation, "上一页 (PageUp)", "PageUp", CanRepeat: true),
         new(ActionKind.PageDown, ActionCategory.Navigation, "下一页 (PageDown)", "PageDown", CanRepeat: true),
         new(ActionKind.ScrollUp, ActionCategory.Navigation, "滚轮向上", CanRepeat: true),
@@ -212,7 +212,7 @@ public static class ActionCatalog
 
         new(ActionKind.CustomShortcut, ActionCategory.Custom, "自定义快捷键"),
         new(ActionKind.TextSnippet, ActionCategory.Custom, "输入文本片段"),
-        new(ActionKind.OpenUrl, ActionCategory.Custom, "打开网页链接 (http/https)")
+        new(ActionKind.OpenUrl, ActionCategory.Custom, "打开网页链接")
     ];
 
     private static readonly Dictionary<ActionKind, ActionDescriptor> ByKind = All.ToDictionary(d => d.Kind);

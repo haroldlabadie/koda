@@ -68,7 +68,7 @@
                             <TextBlock x:Name="HeaderRemoteText" Text="未连接 G9N9N"
                                        FontSize="11.5" Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
                             <TextBlock x:Name="HeaderMetaText" Text=""
-                                       FontFamily="{StaticResource MonoFont}" FontSize="11"
+                                       FontFamily="{StaticResource SansFont}" FontSize="11.5"
                                        Foreground="{DynamicResource InkMuted}" Margin="8,0,0,0" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
@@ -103,7 +103,7 @@
                     <StackPanel Orientation="Horizontal">
                         <RadioButton x:Name="TabRemote" Content="遥控器" Style="{StaticResource SegmentTab}" IsChecked="True" Checked="OnTabChanged" />
                         <RadioButton x:Name="TabVoice" Content="语音" Style="{StaticResource SegmentTab}" Checked="OnTabChanged" />
-                        <RadioButton x:Name="TabDiag" Content="诊断" Style="{StaticResource SegmentTab}" Checked="OnTabChanged" />
+                        <RadioButton x:Name="TabDiag" Content="设置" Style="{StaticResource SegmentTab}" Checked="OnTabChanged" />
                     </StackPanel>
                 </Border>
 
@@ -194,15 +194,15 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" ToolTip="遥控器蓝牙连接状态（绿=已连接，黄=连接中，灰=未连接，红=异常）">
                                     <Ellipse x:Name="DotBle" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="BLE" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
+                                    <TextBlock Text="蓝牙连接" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="低延迟按键捕获状态（4ms BthPort ETW）">
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="遥控器按键捕获通道状态（4 ms 低延迟监听）">
                                     <Ellipse x:Name="DotEtw" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="ETW 4ms" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
+                                    <TextBlock Text="按键监听" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="VB-CABLE 虚拟麦克风通道状态">
                                     <Ellipse x:Name="DotAudio" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="VB-CABLE" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource InkSecondary}" />
+                                    <TextBlock Text="虚拟麦克风" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
                             </Grid>
                         </Grid>
@@ -234,8 +234,9 @@
                                                    FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource InkPrimary}" />
                                         <Border x:Name="FastPathChip" Background="{DynamicResource AccentDimBrush}"
-                                                CornerRadius="5" Padding="8,3" Margin="12,0,0,0" VerticalAlignment="Center">
-                                            <TextBlock Text="ETW 零跳直达" FontFamily="{StaticResource SansFont}" FontSize="11"
+                                                CornerRadius="5" Padding="8,3" Margin="12,0,0,0" VerticalAlignment="Center"
+                                                ToolTip="该按键仅设为智能语音，按下即刻开麦，无需等待双击判定，响应最快">
+                                            <TextBlock Text="极速开麦" FontFamily="{StaticResource SansFont}" FontSize="11"
                                                        FontWeight="Medium" Foreground="{DynamicResource AccentChipInk}" />
                                         </Border>
                                     </StackPanel>
@@ -258,8 +259,8 @@
                                     Padding="20"
                                     Margin="0,0,0,18">
                                 <StackPanel>
-                                    <TextBlock Text="物理语音键行为" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,0,0,6" />
-                                    <TextBlock Text="物理语音键由 G9N9N 固件直接触发 ATVV 通道，不经过常规按键映射。可在此切换其原生触发方式："
+                                    <TextBlock Text="遥控器自带语音键" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,0,0,6" />
+                                    <TextBlock Text="这颗键由遥控器硬件直接唤起麦克风，不能改成其他普通按键；可以在下方选择它的录音方式："
                                                TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,16" />
                                     <ComboBox x:Name="ComboNativeVoiceMode" Style="{StaticResource StudioComboBox}" SelectionChanged="OnNativeVoiceModeChanged" />
                                 </StackPanel>
@@ -340,7 +341,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="SmartVoiceHintText"
-                                           Text="设为纯「智能语音」的按键自动启用 ETW 零跳直达：短按免提开关，长按松手即停。"
+                                           Text="仅将「单击」设为智能语音（双击和长按留空）时自动启用极速开麦：短按开启/关闭免提，长按松手即停。"
                                            FontSize="11.5" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
                                 <Button Grid.Column="1" x:Name="BtnResetBindings" Content="恢复默认" Style="{StaticResource GhostButton}" Click="OnResetBindingsClick" />
                             </Grid>
@@ -350,8 +351,8 @@
                     <!-- VIEW 2: Voice & Dictation Studio -->
                     <ScrollViewer x:Name="ViewVoice" Grid.Row="0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
                         <StackPanel>
-                            <TextBlock Text="语音与听写引擎" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
-                            <TextBlock Text="语音通道" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
+                            <TextBlock Text="语音输入设置" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
+                            <TextBlock Text="语音输入" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
                                        Foreground="{DynamicResource InkPrimary}" Margin="0,0,0,20" />
 
                             <!-- Dictation Engine Card -->
@@ -363,7 +364,7 @@
                                             <ColumnDefinition Width="120" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="听写目标" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock Text="语音输入法" Style="{StaticResource FieldLabel}" />
                                         <ComboBox x:Name="ComboEngine" Grid.Column="1" Style="{StaticResource StudioComboBox}" SelectionChanged="OnVoiceSettingChanged" />
                                     </Grid>
 
@@ -372,9 +373,13 @@
                                             <ColumnDefinition Width="120" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="软件快捷键方式" Style="{StaticResource FieldLabel}"
-                                                   ToolTip="决定 Koda 向听写软件（微信输入法/豆包等）发送快捷键的方式，不影响遥控器短按/长按" />
-                                        <ComboBox x:Name="ComboTriggerStyle" Grid.Column="1" Style="{StaticResource StudioComboBox}" SelectionChanged="OnVoiceSettingChanged" />
+                                        <TextBlock Text="输入法快捷键" Style="{StaticResource FieldLabel}" />
+                                        <TextBox x:Name="BoxDictationShortcut" Grid.Column="1" Style="{StaticResource StudioTextBox}"
+                                                 ctrl:TextBoxAssist.Placeholder="点击此处按住组合键（如 Ctrl+Shift+Win）松手录入，Backspace 清空"
+                                                 ToolTip="点击输入框，按住输入法的语音快捷键（如 Ctrl+Shift+Win）松手即可录入，按 Backspace 清空"
+                                                 PreviewKeyDown="OnDictationShortcutKeyDown" PreviewKeyUp="OnDictationShortcutKeyUp"
+                                                 TextChanged="OnDictationShortcutTextChanged"
+                                                 GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
                                     </Grid>
 
                                     <Grid>
@@ -382,14 +387,13 @@
                                             <ColumnDefinition Width="120" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="听写快捷键" Style="{StaticResource FieldLabel}" />
-                                        <TextBox x:Name="BoxDictationShortcut" Grid.Column="1" Style="{StaticResource StudioTextBox}"
-                                                 ctrl:TextBoxAssist.Placeholder="点击此处按住组合键（如 Ctrl+Shift+Win）松手录入，Backspace 清空"
-                                                 ToolTip="点击输入框，按住目标组合键（如 Ctrl+Shift+Win）松手即可录入，按 Backspace 清空，或在上方切换听写目标自动填充预设"
-                                                 PreviewKeyDown="OnDictationShortcutKeyDown" PreviewKeyUp="OnDictationShortcutKeyUp"
-                                                 TextChanged="OnDictationShortcutTextChanged"
-                                                 GotKeyboardFocus="OnShortcutBoxGotFocus" LostKeyboardFocus="OnShortcutBoxLostFocus" />
+                                        <TextBlock Text="输入法唤起方式" Style="{StaticResource FieldLabel}"
+                                                   ToolTip="对应电脑端输入法软件本身的键盘规则，不影响遥控器的短按免提与长按松停" />
+                                        <ComboBox x:Name="ComboTriggerStyle" Grid.Column="1" Style="{StaticResource StudioComboBox}" SelectionChanged="OnVoiceSettingChanged" />
                                     </Grid>
+
+                                    <TextBlock Text="提示：以上是电脑端输入法软件本身的键盘规则（微信输入法为按一下开/关），不影响遥控器手势；遥控器始终同时支持短按免提与长按松停。"
+                                               FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="120,10,0,0" />
                                 </StackPanel>
                             </Border>
 
@@ -404,7 +408,8 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="64" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="麦克风增益" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock Text="麦克风增益" Style="{StaticResource FieldLabel}"
+                                                   ToolTip="觉得语音识别声音偏小时可适当调高，默认 +10 dB" />
                                         <Slider x:Name="SliderGain" Grid.Column="1" Style="{StaticResource StudioSlider}"
                                                 Minimum="-6" Maximum="24" Value="10" TickFrequency="1" IsSnapToTickEnabled="True"
                                                 ValueChanged="OnGainSliderChanged" />
@@ -420,7 +425,8 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="64" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="长按判定" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock Text="长按判定时长" Style="{StaticResource FieldLabel}"
+                                                   ToolTip="按住超过该时间松手会立即结束录音，短于该时间则进入免提录音" />
                                         <Slider x:Name="SliderHoldMs" Grid.Column="1" Style="{StaticResource StudioSlider}"
                                                 Minimum="300" Maximum="1000" Value="550" TickFrequency="50" IsSnapToTickEnabled="True"
                                                 ValueChanged="OnHoldSliderChanged" />
@@ -451,8 +457,8 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,16,0">
-                                            <TextBlock Text="静音流自动自愈" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                            <TextBlock Text="录音启动后若无音频包或音量归零，自动重置麦克风并解除 VB-CABLE 静音，不中断听写"
+                                            <TextBlock Text="无声异常自动恢复" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock Text="开始录音后若收不到声音或虚拟麦克风被静音，自动重新激活麦克风，不打断当前语音输入"
                                                        FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                         </StackPanel>
                                         <CheckBox x:Name="ToggleSilentHeal" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="True"
@@ -467,8 +473,8 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,16,0">
-                                            <TextBlock Text="悬浮语音指示条（可选）" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                            <TextBlock Text="使用微信输入法等自带状态条的工具时建议关闭；仅在无内置提示的听写工具下按需开启"
+                                            <TextBlock Text="桌面悬浮录音条" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock Text="在屏幕底部显示 Koda 自带的录音状态和音量条。微信输入法、豆包输入法本身会弹出录音图标，一般不用打开；仅在没有录音提示的软件下开启。"
                                                        FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                         </StackPanel>
                                         <CheckBox x:Name="ToggleVoiceHud" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="False"
@@ -488,39 +494,43 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <TextBlock Text="硬件遥测与系统" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
-                                    <TextBlock Text="诊断台" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
+                                    <TextBlock Text="设备状态与系统设置" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
+                                    <TextBlock Text="状态与设置" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
                                                Foreground="{DynamicResource InkPrimary}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
-                                    <Button Content="重新自检" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="OnRefreshHealthClick" />
+                                    <Button Content="重新检测" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="OnRefreshHealthClick" />
                                     <Button Content="打开日志目录" Style="{StaticResource GhostButton}" Click="OnOpenLogFolderClick" />
                                 </StackPanel>
                             </Grid>
 
                             <!-- 4 Precision Metric Tiles -->
                             <UniformGrid Columns="4" Margin="0,0,0,16">
-                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,8,0">
+                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,8,0"
+                                        ToolTip="最近一次按下语音键到麦克风就绪的耗时">
                                     <StackPanel>
-                                        <TextBlock Text="最近开麦" Style="{StaticResource MicroLabel}" />
+                                        <TextBlock Text="开麦耗时" Style="{StaticResource MicroLabel}" />
                                         <TextBlock x:Name="MetricOpenMs" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0">
+                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0"
+                                        ToolTip="最近一次停止录音到音频发送完毕的耗时">
                                     <StackPanel>
-                                        <TextBlock Text="最近收尾" Style="{StaticResource MicroLabel}" />
+                                        <TextBlock Text="结束耗时" Style="{StaticResource MicroLabel}" />
                                         <TextBlock x:Name="MetricCloseMs" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0">
+                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0"
+                                        ToolTip="最近一次录音检测到的最高音量百分比">
                                     <StackPanel>
-                                        <TextBlock Text="峰值电平" Style="{StaticResource MicroLabel}" />
+                                        <TextBlock Text="最大音量" Style="{StaticResource MicroLabel}" />
                                         <TextBlock x:Name="MetricPeak" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="8,0,0,0">
+                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="8,0,0,0"
+                                        ToolTip="本次运行中自动修复无声异常的次数">
                                     <StackPanel>
-                                        <TextBlock Text="静音自愈" Style="{StaticResource MicroLabel}" />
+                                        <TextBlock Text="自动恢复" Style="{StaticResource MicroLabel}" />
                                         <TextBlock x:Name="MetricHeals" Text="0" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
@@ -534,32 +544,32 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="音频管线 (VB-CABLE)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
-                                        <TextBlock x:Name="DiagAudioText" Grid.Column="1" Text="检测中…" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="虚拟麦克风 (VB-CABLE)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="DiagAudioText" Grid.Column="1" Text="检测中…" FontFamily="{StaticResource SansFont}" FontSize="12" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="低延迟按键捕获 (BthPort ETW)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
-                                        <TextBlock x:Name="DiagEtwText" Grid.Column="1" Text="未启动" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="按键监听通道" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="DiagEtwText" Grid.Column="1" Text="未启动" FontFamily="{StaticResource SansFont}" FontSize="12" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="虚拟按键驱动 (USB/IP)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
-                                        <TextBlock x:Name="DiagUsbText" Grid.Column="1" Text="就绪" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="快捷键发送通道" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="DiagUsbText" Grid.Column="1" Text="就绪" FontFamily="{StaticResource SansFont}" FontSize="12" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="固件与供电" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
-                                        <TextBlock x:Name="DiagFirmwareText" Grid.Column="1" Text="等待连接" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="遥控器信息" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="DiagFirmwareText" Grid.Column="1" Text="等待连接" FontFamily="{StaticResource SansFont}" FontSize="12" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                 </StackPanel>
                             </Border>

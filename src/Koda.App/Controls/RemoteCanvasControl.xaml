@@ -53,7 +53,13 @@
                 Background="{DynamicResource RemoteShellBg}">
 
             <Canvas Width="148" Height="454">
-                <!-- Full-width recessed circular D-pad flush to the top arch (no stray circle above!) -->
+                <!-- Authentic G9N9N top-edge microphone pinhole (located on top front rim above D-pad Up) -->
+                <Border x:Name="TopMicPort" Width="12" Height="3" Canvas.Left="68" Canvas.Top="3.5"
+                        CornerRadius="1.5"
+                        Background="{DynamicResource RemoteLedIdle}"
+                        ToolTip="麦克风拾音孔（机身顶端侧面）" />
+
+                <!-- Full-width recessed circular D-pad flush to the top arch -->
                 <Ellipse Width="130" Height="130" Canvas.Left="9" Canvas.Top="10"
                          Fill="{DynamicResource RemoteDishBg}"
                          Stroke="{DynamicResource RemoteDishStroke}"
@@ -164,7 +170,7 @@
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
 
-                <!-- Row 4: Recessed pill housing Power (left) + Status LED & Mic slot (center) + Input (right) -->
+                <!-- Row 4: Recessed pill housing Power (left) + Status LED dot (center) + Input (right) -->
                 <Border Width="108" Height="36" Canvas.Left="20" Canvas.Top="326"
                         CornerRadius="18"
                         Background="{DynamicResource RemotePowerPillBg}"
@@ -182,11 +188,11 @@
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
 
-                <!-- Authentic G9N9N microphone acoustic slot & status LED centered between Power and Input -->
-                <Border x:Name="MicSlotPill" Width="9" Height="3.5" Canvas.Left="69.5" Canvas.Top="342.25"
-                        CornerRadius="1.75"
+                <!-- Authentic G9N9N circular status LED centered between Power and Input -->
+                <Border x:Name="StatusLedDot" Width="5" Height="5" Canvas.Left="71.5" Canvas.Top="341.5"
+                        CornerRadius="2.5"
                         Background="{DynamicResource RemoteLedIdle}"
-                        ToolTip="G9N9N 麦克风拾音孔 / 状态指示灯" />
+                        ToolTip="状态指示灯" />
 
                 <Border x:Name="BtnInput" Width="28" Height="28" Canvas.Left="96" Canvas.Top="330"
                         CornerRadius="14"

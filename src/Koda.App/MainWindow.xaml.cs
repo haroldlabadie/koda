@@ -92,13 +92,13 @@ public partial class MainWindow : Window
     {
         HeaderBleDot.Fill = Res("OkBrush");
         HeaderRemoteText.Text = "Chromecast Remote";
-        HeaderMetaText.Text = "0x011B · 86%";
+        HeaderMetaText.Text = "电量 86%";
         HeaderRecordingPill.Visibility = Visibility.Collapsed;
         DotBle.Fill = Res("OkBrush");
         DotEtw.Fill = Res("OkBrush");
         DotAudio.Fill = Res("OkBrush");
         PhaseDot.Visibility = Visibility.Collapsed;
-        PhaseBadgeText.Text = "就绪 · 16 kHz";
+        PhaseBadgeText.Text = "就绪";
         PhaseBadgeText.Foreground = Res("InkSecondary");
         LiveLevelTrack.Visibility = Visibility.Hidden;
         LiveLevelFill.Width = 0;
@@ -107,10 +107,10 @@ public partial class MainWindow : Window
         MetricCloseMs.Text = "68 ms";
         MetricPeak.Text = "74%";
         MetricHeals.Text = "0";
-        DiagAudioText.Text = "VB-CABLE 就绪 (48000Hz 2ch)";
-        DiagEtwText.Text = "已绑定 ACL · 4 ms 高精度轮询";
-        DiagUsbText.Text = "HIDMaestro USB/IP 就绪";
-        DiagFirmwareText.Text = "FW 26.5 · Rev 0x011B · 电量 86%";
+        DiagAudioText.Text = "VB-CABLE 就绪";
+        DiagEtwText.Text = "已就绪（4 ms 低延迟）";
+        DiagUsbText.Text = "虚拟键盘驱动就绪";
+        DiagFirmwareText.Text = "固件 26.5 · 电量 86%";
         LogTailBox.Text =
             "[23:18:02.114] [INFO] [BLE] Connected 'Chromecast Remote' (0x3991F5556026), frame=120B, ATVV=0x0100\n" +
             "[23:18:02.248] [INFO] [ETW] BthPort ETW receiver started (Koda_BthEtw_S1, flush=4ms)\n" +
@@ -151,13 +151,13 @@ public partial class MainWindow : Window
             new(DictationEngine.WeChatInput, "微信输入法"),
             new(DictationEngine.DoubaoInput, "豆包输入法"),
             new(DictationEngine.WindowsDictation, "Windows 系统听写"),
-            new(DictationEngine.Custom, "自定义听写工具")
+            new(DictationEngine.Custom, "其他自定义软件")
         };
 
         ComboTriggerStyle.ItemsSource = new ChoiceItem<DictationTriggerStyle>[]
         {
-            new(DictationTriggerStyle.ClickToToggle, "切换式快捷键（开始/结束各发一次，适配微信输入法）"),
-            new(DictationTriggerStyle.HoldToTalk, "按住式快捷键（录音期间持续按住，适配豆包输入法）")
+            new(DictationTriggerStyle.ClickToToggle, "按一下开始、再按一下结束（微信输入法 / 系统听写）"),
+            new(DictationTriggerStyle.HoldToTalk, "录音期间持续按住快捷键（豆包输入法）")
         };
 
         ComboAutoStop.ItemsSource = new ChoiceItem<int>[]
@@ -165,7 +165,7 @@ public partial class MainWindow : Window
             new(2, "2 分钟"),
             new(5, "5 分钟（推荐）"),
             new(10, "10 分钟"),
-            new(0, "不限制（自动续期）")
+            new(0, "不限制时长")
         };
     }
 
@@ -309,7 +309,7 @@ public partial class MainWindow : Window
                 PanelAssistantInfo.Visibility = Visibility.Visible;
                 PanelButtonEditor.Visibility = Visibility.Collapsed;
                 FastPathChip.Visibility = Visibility.Collapsed;
-                SelectedBtnSub.Text = "物理 ATVV 语音键 · 自动抑制 Windows F5 残留按键";
+                SelectedBtnSub.Text = "遥控器自带语音键 · 仅支持设置语音触发方式（不可改作其他快捷键）";
                 return;
             }
 
@@ -756,7 +756,7 @@ public partial class MainWindow : Window
         VoicePhase.Streaming => "正在录音",
         VoicePhase.Draining => "收尾中…",
         _ => isReady
-            ? "就绪 · 16 kHz"
+            ? "就绪"
             : connState switch
             {
                 ConnectionState.Connecting => "正在连接…",
@@ -787,11 +787,15 @@ public partial class MainWindow : Window
         if (connected)
         {
             HeaderRemoteText.Text = _controller.Link.ConnectedName;
-            var metaParts = new List<string>();
-            if (_controller.Link.ProductVersion is ushort pv) metaParts.Add($"0x{pv:X4}");
-            if (_controller.Link.BatteryPercent >= 0) metaParts.Add($"{_controller.Link.BatteryPercent}%");
-            HeaderMetaText.Text = string.Join(" · ", metaParts);
-            HeaderStatusPill.ToolTip = $"遥控器已连接 · {_controller.Link.ConnectedName}";
+            HeaderMetaText.Text = _controller.Link.BatteryPercent >= 0
+                ? $"电量 {_controller.Link.BatteryPercent}%"
+                : string.Empty;
+            var tipParts = new List<string> { $"遥控器已连接 · {_controller.Link.ConnectedName}" };
+            if (!string.IsNullOrWhiteSpace(_controller.Link.FirmwareRevision))
+                tipParts.Add($"固件 {_controller.Link.FirmwareRevision}");
+            if (_controller.Link.ProductVersion is ushort pv)
+                tipParts.Add($"硬件 0x{pv:X4}");
+            HeaderStatusPill.ToolTip = string.Join(" · ", tipParts);
         }
         else
         {
@@ -837,14 +841,16 @@ public partial class MainWindow : Window
         DiagAudioText.Text = _controller.AudioHealthDetail;
         DiagAudioText.ToolTip = _controller.AudioHealthDetail;
         DiagEtwText.Text = _controller.IsEtwBound
-            ? "已绑定 ACL · 4 ms 高精度轮询"
+            ? "已就绪（4 ms 低延迟）"
             : (_controller.IsEtwRunning ? "已启动，等待遥控器响应" : "未启动");
         DiagEtwText.ToolTip = DiagEtwText.Text;
-        DiagUsbText.Text = _controller.IsUsbKeyboardReady ? "HIDMaestro USB/IP 就绪" : "SendInput 回退模式";
+        DiagUsbText.Text = _controller.IsUsbKeyboardReady ? "虚拟键盘驱动就绪" : "系统按键模式";
         DiagFirmwareText.Text = connected
-            ? $"FW {_controller.Link.FirmwareRevision ?? "-"} · Rev 0x{_controller.Link.ProductVersion ?? 0:X4} · 电量 {(_controller.Link.BatteryPercent >= 0 ? $"{_controller.Link.BatteryPercent}%" : "-")}"
+            ? $"固件 {_controller.Link.FirmwareRevision ?? "-"} · 电量 {(_controller.Link.BatteryPercent >= 0 ? $"{_controller.Link.BatteryPercent}%" : "-")}"
             : _controller.Link.ConnectionDetail;
-        DiagFirmwareText.ToolTip = DiagFirmwareText.Text;
+        DiagFirmwareText.ToolTip = connected && _controller.Link.ProductVersion is ushort ver
+            ? $"{DiagFirmwareText.Text}（硬件 0x{ver:X4}）"
+            : DiagFirmwareText.Text;
     }
 
     private void RefreshLogTail(bool force = false)

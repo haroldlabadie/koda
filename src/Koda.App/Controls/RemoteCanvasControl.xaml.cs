@@ -100,8 +100,12 @@ public partial class RemoteCanvasControl : UserControl
 
     private void ApplyHardwareStatusVisuals()
     {
-        // Keep the remote shell border calm and neutral; only the physical mic slot glows during active voice capture
-        MicSlotPill.Background = _isRecording ? Res("AccentBrush") : Res("RemoteLedIdle");
+        // Keep the remote shell border calm and neutral; top-edge mic port glows while recording,
+        // and the center status LED between Power and Input reflects connection/recording state.
+        TopMicPort.Background = _isRecording ? Res("AccentBrush") : Res("RemoteLedIdle");
+        StatusLedDot.Background = _isRecording
+            ? Res("AccentBrush")
+            : (_isConnected ? Res("OkBrush") : Res("RemoteLedIdle"));
         RemoteShell.BorderBrush = Res("RemoteShellBorder");
     }
 

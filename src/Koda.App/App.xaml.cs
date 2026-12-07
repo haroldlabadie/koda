@@ -220,8 +220,11 @@ public partial class App : Application
 
             // 1. Verify initial Remote tab state & Netflix selection
             Assert(win.SelectedBtnTitle.Text == "Netflix", $"Expected Netflix selected, got {win.SelectedBtnTitle.Text}");
-            Assert(win.FastPathChip.Visibility == Visibility.Visible, "Expected ETW FastPath chip visible on Netflix");
-            Assert(win.PhaseBadgeText.Text == "就绪 · 16 kHz", $"PhaseBadgeText should sync from Link.IsReady, got '{win.PhaseBadgeText.Text}'");
+            Assert(win.FastPathChip.Visibility == Visibility.Visible, "Expected FastPath chip visible on Netflix");
+            Assert(win.PhaseBadgeText.Text == "就绪", $"PhaseBadgeText should sync from Link.IsReady, got '{win.PhaseBadgeText.Text}'");
+            Assert(win.RemoteCanvas.FindName("TopMicPort") != null, "TopMicPort must exist at top edge of remote");
+            Assert(win.RemoteCanvas.FindName("StatusLedDot") != null, "StatusLedDot must exist between Power and Input");
+            Assert(win.RemoteCanvas.FindName("MicSlotPill") == null, "Legacy bottom MicSlotPill must be removed");
             Assert(win.HeaderRecordingPill.Visibility == Visibility.Collapsed, "HeaderRecordingPill must stay hidden while idle");
             Assert(win.LiveLevelTrack.Visibility != Visibility.Visible, "LiveLevelTrack must stay hidden while idle");
 
