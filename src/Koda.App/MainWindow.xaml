@@ -10,6 +10,8 @@
         WindowStyle="None"
         AllowsTransparency="False"
         ResizeMode="CanResize"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
         Background="{DynamicResource BgCanvas}">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="52"
@@ -40,7 +42,12 @@
 
                 <!-- Brand Wordmark + Hardware Pill -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse x:Name="BrandDot" Width="8" Height="8" Fill="{DynamicResource AccentBrush}" Margin="0,0,10,0" />
+                    <Image x:Name="BrandLogo"
+                           Source="pack://application:,,,/Assets/koda-256.png"
+                           Width="20" Height="20"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           Margin="0,0,8,0"
+                           VerticalAlignment="Center" />
                     <TextBlock Text="KODA"
                                FontFamily="{StaticResource DisplayFont}"
                                FontSize="13.5"
@@ -212,7 +219,7 @@
                     </Grid.RowDefinitions>
 
                     <!-- VIEW 1: Button Mapping Inspector -->
-                    <ScrollViewer x:Name="ViewRemote" Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="32,26">
+                    <ScrollViewer x:Name="ViewRemote" Grid.Row="0" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
                         <StackPanel>
                             <!-- Inspector Header -->
                             <Grid Margin="0,0,0,22">
@@ -341,7 +348,7 @@
                     </ScrollViewer>
 
                     <!-- VIEW 2: Voice & Dictation Studio -->
-                    <ScrollViewer x:Name="ViewVoice" Grid.Row="0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="32,26">
+                    <ScrollViewer x:Name="ViewVoice" Grid.Row="0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
                         <StackPanel>
                             <TextBlock Text="语音与听写引擎" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
                             <TextBlock Text="语音通道" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
@@ -473,7 +480,7 @@
                     </ScrollViewer>
 
                     <!-- VIEW 3: Telemetry, Health & System -->
-                    <ScrollViewer x:Name="ViewDiag" Grid.Row="0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="32,26">
+                    <ScrollViewer x:Name="ViewDiag" Grid.Row="0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
                         <StackPanel>
                             <Grid Margin="0,0,0,20">
                                 <Grid.ColumnDefinitions>

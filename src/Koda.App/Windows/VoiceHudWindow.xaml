@@ -9,32 +9,43 @@
         ShowActivated="False"
         Focusable="False"
         SizeToContent="WidthAndHeight"
-        ResizeMode="NoResize">
-    <Border Margin="10"
-            Padding="14,9"
-            CornerRadius="20"
-            Background="{DynamicResource HudBg}"
-            BorderBrush="{DynamicResource HudBorder}"
-            BorderThickness="1">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.32" Color="#000000" />
-        </Border.Effect>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Ellipse x:Name="RecDot" Width="8" Height="8" Fill="{DynamicResource AccentBrush}" Margin="0,0,10,0" VerticalAlignment="Center" />
-            <TextBlock x:Name="ModeLabel" Text="聆听中" FontFamily="{StaticResource SansFont}" FontSize="12"
-                       FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" VerticalAlignment="Center" Margin="0,0,12,0" />
-            <!-- 7-bar minimalist audio meter -->
-            <StackPanel x:Name="MeterBars" Orientation="Horizontal" VerticalAlignment="Center" Height="16" Margin="0,0,12,0">
-                <Border Width="2.5" Height="4" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
-                <Border Width="2.5" Height="7" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
-                <Border Width="2.5" Height="11" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
-                <Border Width="2.5" Height="14" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
-                <Border Width="2.5" Height="10" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
-                <Border Width="2.5" Height="6" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
-                <Border Width="2.5" Height="4" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
+        ResizeMode="NoResize"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
+    <Grid Margin="12">
+        <Border x:Name="ShadowLayer"
+                IsHitTestVisible="False"
+                CornerRadius="20"
+                Background="{DynamicResource HudBg}">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.32" Color="#000000" />
+            </Border.Effect>
+        </Border>
+        <Border x:Name="HudSurface"
+                Padding="14,9"
+                CornerRadius="20"
+                Background="{DynamicResource HudBg}"
+                BorderBrush="{DynamicResource HudBorder}"
+                BorderThickness="1">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="RecDot" Width="8" Height="8" Fill="{DynamicResource AccentBrush}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                <TextBlock x:Name="ModeLabel" Text="聆听中" FontFamily="{StaticResource SansFont}" FontSize="12"
+                           FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                <!-- 7-bar minimalist audio meter -->
+                <StackPanel x:Name="MeterBars" Orientation="Horizontal" VerticalAlignment="Center" Height="16" Margin="0,0,12,0">
+                    <Border Width="2.5" Height="4" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
+                    <Border Width="2.5" Height="7" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
+                    <Border Width="2.5" Height="11" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
+                    <Border Width="2.5" Height="14" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
+                    <Border Width="2.5" Height="10" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
+                    <Border Width="2.5" Height="6" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
+                    <Border Width="2.5" Height="4" CornerRadius="1.25" Background="{DynamicResource AccentBrush}" Margin="1.5,0" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock x:Name="TimerText" Text="00:00" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                           Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
             </StackPanel>
-            <TextBlock x:Name="TimerText" Text="00:00" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
-                       Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
-        </StackPanel>
-    </Border>
+        </Border>
+    </Grid>
 </Window>

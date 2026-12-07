@@ -119,7 +119,7 @@ function Render-KodaIcon([int]$size) {
 $assetsDir = Join-Path $PSScriptRoot '..\src\Koda.App\Assets'
 New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
 
-$sizes = @(16, 24, 32, 48, 64, 128, 256)
+$sizes = @(16, 20, 24, 32, 48, 64, 128, 256)
 $pngBytesList = New-Object System.Collections.Generic.List[byte[]]
 
 foreach ($sz in $sizes) {

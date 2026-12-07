@@ -8,6 +8,10 @@
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         SizeToContent="WidthAndHeight"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
         Deactivated="OnDeactivated"
         PreviewKeyDown="OnPreviewKeyDown">
     <Window.Resources>
@@ -44,17 +48,24 @@
         </Style>
     </Window.Resources>
 
-    <Border Margin="10"
-            Width="208"
-            CornerRadius="10"
-            Background="{DynamicResource BgSurface}"
-            BorderBrush="{DynamicResource BorderStrong}"
-            BorderThickness="1"
-            Padding="6">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="20" ShadowDepth="6" Opacity="0.26" Color="#000000" />
-        </Border.Effect>
-        <StackPanel>
+    <Grid Margin="14" Width="208">
+        <!-- Separate shadow layer so DropShadowEffect never rasterizes menu text -->
+        <Border x:Name="ShadowLayer"
+                IsHitTestVisible="False"
+                CornerRadius="10"
+                Background="{DynamicResource BgSurface}">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="5" Opacity="0.24" Color="#000000" />
+            </Border.Effect>
+        </Border>
+
+        <Border x:Name="MenuSurface"
+                CornerRadius="10"
+                Background="{DynamicResource BgSurface}"
+                BorderBrush="{DynamicResource BorderStrong}"
+                BorderThickness="1"
+                Padding="6">
+            <StackPanel>
             <!-- Compact Hardware Status Header -->
             <Border Padding="10,7,10,8">
                 <Grid>
@@ -104,6 +115,7 @@
             <Button Style="{StaticResource TrayMenuItemButton}" Click="OnExitClick">
                 <TextBlock Text="退出 Koda" Foreground="{DynamicResource ErrBrush}" VerticalAlignment="Center" />
             </Button>
-        </StackPanel>
-    </Border>
+            </StackPanel>
+        </Border>
+    </Grid>
 </Window>

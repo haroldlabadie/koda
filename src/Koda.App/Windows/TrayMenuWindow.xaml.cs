@@ -95,8 +95,8 @@ public partial class TrayMenuWindow : Window
         double cursorX = pt.X / dpiX;
         double cursorY = pt.Y / dpiY;
 
-        double menuW = ActualWidth > 0 ? ActualWidth : 228;
-        double menuH = ActualHeight > 0 ? ActualHeight : 230;
+        double menuW = ActualWidth > 0 ? ActualWidth : 236;
+        double menuH = ActualHeight > 0 ? ActualHeight : 238;
 
         double left = cursorX - menuW + 14;
         double top = cursorY - menuH + 6;
@@ -105,8 +105,9 @@ public partial class TrayMenuWindow : Window
         if (top < work.Top + 4) top = cursorY + 4;
         if (top + menuH > work.Bottom - 4) top = work.Bottom - menuH - 4;
 
-        Left = left;
-        Top = top;
+        // Snap popup origin to physical pixel grid to keep text and 1px borders razor sharp
+        Left = Math.Round(left * dpiX) / dpiX;
+        Top = Math.Round(top * dpiY) / dpiY;
         Show();
         Activate();
         var hwnd = new WindowInteropHelper(this).Handle;

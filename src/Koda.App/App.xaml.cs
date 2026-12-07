@@ -330,13 +330,23 @@ public partial class App : Application
             Assert(rec.OnKeyDown(Key.H, Key.None, ModifierKeys.Windows, out _, out var w2) && w2 == "Win+H", $"Expected Win+H, got '{w2}'");
             Assert(!rec.OnKeyUp(Key.LWin, Key.None, out _), "Win release after Win+H should be ignored");
 
-            // Test TrayMenuWindow state updates & theme rendering
+            // Verify MainWindow header uses Koda logo image instead of red BrandDot
+            Assert(win.BrandLogo.Source != null && win.BrandLogo.Visibility == Visibility.Visible, "MainWindow BrandLogo must be visible with loaded source");
+            Assert(win.FindName("BrandDot") == null, "Legacy red BrandDot must be removed");
+
+            // Test TrayMenuWindow state updates, crisp non-rasterized text surface, & theme rendering
             var trayWin = new TrayMenuWindow { Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
             trayWin.UpdateState(connected: true, recording: false, mappingEnabled: true);
             trayWin.Show();
             FlushDispatcher();
             Assert(trayWin.StatusLabel.Text.Contains("G9N9N"), "TrayMenuWindow status label mismatch");
+            Assert(trayWin.MenuSurface.Effect == null, "TrayMenuWindow content surface must not carry DropShadowEffect (causes blurry text)");
+            Assert(trayWin.ShadowLayer.Effect != null && !trayWin.ShadowLayer.IsHitTestVisible, "TrayMenuWindow shadow must live on non-hit-testable sibling layer");
             trayWin.Close();
+
+            // Verify VoiceHudWindow shadow is isolated from text surface
+            Assert(hud.HudSurface.Effect == null, "VoiceHudWindow content surface must not carry DropShadowEffect");
+            Assert(hud.ShadowLayer.Effect != null && !hud.ShadowLayer.IsHitTestVisible, "VoiceHudWindow shadow must live on sibling layer");
 
             // Verify TrayIconManager uses a fixed Koda icon that never changes across states
             using (var trayMgr = new TrayIconManager())

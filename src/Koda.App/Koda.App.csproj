@@ -6,14 +6,16 @@
     <AssemblyName>Koda</AssemblyName>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
-    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\koda.ico</ApplicationIcon>
     <CETCompat>false</CETCompat>
+    <!-- WPF entry point does not invoke WinForms ApplicationConfiguration.Initialize; keep PerMonitorV2 in app.manifest -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="Assets\koda.ico" />
+    <Resource Include="Assets\koda-256.png" />
   </ItemGroup>
 
   <ItemGroup>
