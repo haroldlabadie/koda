@@ -5,6 +5,7 @@ using Koda.Core.Audio;
 using Koda.Core.Config;
 using Koda.Core.Diagnostics;
 using Koda.Core.Interfaces;
+using Koda.Core.Localization;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
 using Koda.Windows.Audio;
@@ -154,7 +155,9 @@ public sealed class KodaController : IDisposable
             StateChanged?.Invoke();
         };
         _etw.DeviceDisconnected += addr => { _ = _link.DisconnectAsync(); };
-        _etw.RedactedPacketDetected += _ => NoticeRaised?.Invoke("Windows 拦截了遥控器按键信号，请重启蓝牙或重启电脑以使设置生效");
+        _etw.RedactedPacketDetected += _ => NoticeRaised?.Invoke(KodaStrings.T(
+            "Windows 拦截了遥控器按键信号，请重启蓝牙或重启电脑以使设置生效",
+            "Windows redacted BLE HID packets. Restart Bluetooth or reboot to restore key capture."));
         _etw.UnexpectedStop += OnEtwUnexpectedStop;
 
         if (_bleWatcher != null)
@@ -237,7 +240,9 @@ public sealed class KodaController : IDisposable
         }
         else
         {
-            NoticeRaised?.Invoke("未发现已配对的 Chromecast 遥控器，请先在 Windows 蓝牙中配对");
+            NoticeRaised?.Invoke(KodaStrings.T(
+                "未发现已配对的 Chromecast 遥控器，请先在 Windows 蓝牙中配对",
+                "No paired Chromecast Remote found. Pair it in Windows Bluetooth settings first."));
         }
     }
 
@@ -272,7 +277,9 @@ public sealed class KodaController : IDisposable
             _configStore.Update(c => c.LaunchAtStartup = enabled);
             return true;
         }
-        NoticeRaised?.Invoke("更新开机自启任务失败，请确认已使用管理员权限运行 Koda");
+        NoticeRaised?.Invoke(KodaStrings.T(
+            "更新开机自启任务失败，请确认已使用管理员权限运行 Koda",
+            "Failed to update startup task. Make sure Koda is running as Administrator."));
         return false;
     }
 
@@ -374,7 +381,9 @@ public sealed class KodaController : IDisposable
             if (attempt > 5)
             {
                 KodaLog.Warn("Controller", $"ETW auto-recovery paused after {attempt - 1} attempts ({reason})");
-                NoticeRaised?.Invoke("按键监听意外中断且自动恢复失败，请点击「重连」或重启 Koda");
+                NoticeRaised?.Invoke(KodaStrings.T(
+                    "按键监听意外中断且自动恢复失败，请点击「重连」或重启 Koda",
+                    "Key capture stopped and auto-recovery failed. Click Reconnect or restart Koda."));
                 return false;
             }
 
@@ -704,7 +713,9 @@ public sealed class KodaController : IDisposable
             if (warnWrongMic)
             {
                 KodaLog.Warn("Controller", $"Dictation engine ({session.Engine}) is capturing from a non-VB-CABLE microphone");
-                NoticeRaised?.Invoke("检测到语音输入法未使用 CABLE Output 麦克风，可能导致输入声音太小，请在系统或输入法中切换麦克风为 CABLE Output");
+                NoticeRaised?.Invoke(KodaStrings.T(
+                    "检测到语音输入法未使用 CABLE Output 麦克风，可能导致输入声音太小，请在系统或输入法中切换麦克风为 CABLE Output",
+                    "Dictation app is not capturing from CABLE Output. Switch its microphone to CABLE Output in Windows or app settings."));
             }
 
             if (autoStopLink)
@@ -734,14 +745,11 @@ public sealed class KodaController : IDisposable
 
     private void NotifyKodaForegroundUipi(DictationEngine engine)
     {
-        string engineName = engine switch
-        {
-            DictationEngine.WeChatInput => "微信输入法",
-            DictationEngine.DoubaoInput => "豆包输入法",
-            _ => "语音输入法"
-        };
+        string engineName = KodaStrings.EngineName(engine);
         KodaLog.Info("Controller", $"Koda elevated window is currently foreground; Windows UIPI prevents {engine} from popping up while Koda has focus");
-        NoticeRaised?.Invoke($"当前焦点在管理员权限的 Koda 窗口，Windows 安全隔离会阻止{engineName}弹出语音条；请先点击要输入文字的窗口再按语音键");
+        NoticeRaised?.Invoke(KodaStrings.T(
+            $"当前焦点在管理员权限的 Koda 窗口，Windows 安全隔离会阻止{engineName}弹出语音条；请先点击要输入文字的窗口再按语音键",
+            $"Koda is elevated and currently focused. Windows UIPI blocks {engineName} from opening here — click your target text window first."));
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using Koda.App.Services;
 using Koda.Core.Config;
+using Koda.Core.Localization;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
 using Brush = System.Windows.Media.Brush;
@@ -57,22 +58,38 @@ public partial class RemoteCanvasControl : UserControl
         };
 
         ThemeManager.ThemeChanged += OnThemeChanged;
-        Unloaded += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
+        KodaStrings.LanguageChanged += OnLanguageChanged;
+        Unloaded += (_, _) =>
+        {
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+            KodaStrings.LanguageChanged -= OnLanguageChanged;
+        };
+        RefreshStaticTooltips();
         RefreshAllThemeVisuals();
     }
 
     private void OnThemeChanged(AppThemeMode _) => Dispatcher.BeginInvoke(RefreshAllThemeVisuals);
+    private void OnLanguageChanged(AppLanguage _) => Dispatcher.BeginInvoke(RefreshStaticTooltips);
+
+    private void RefreshStaticTooltips()
+    {
+        BtnAssistant.ToolTip = KodaStrings.T("语音键（遥控器自带）", "Assistant (built-in voice key)");
+        StatusLedDot.ToolTip = KodaStrings.T("状态指示灯 / 麦克风孔", "Status LED / Microphone Port");
+    }
 
     public void UpdateFromConfig(KodaConfig config)
     {
         _smartVoiceButtons.Clear();
+        RefreshStaticTooltips();
         foreach (var b in config.Bindings)
         {
             if (b.IsPureSmartVoice)
                 _smartVoiceButtons.Add(b.Button);
             if (_buttons.TryGetValue(b.Button, out var el))
             {
-                el.ToolTip = $"{G9N9NProtocol.DisplayName(b.Button)} · 单击：{ActionCatalog.Summarize(b.SingleClick)}";
+                el.ToolTip = KodaStrings.T(
+                    $"{G9N9NProtocol.DisplayName(b.Button)} · 单击：{ActionCatalog.Summarize(b.SingleClick)}",
+                    $"{G9N9NProtocol.DisplayName(b.Button)} · Tap: {ActionCatalog.Summarize(b.SingleClick)}");
             }
         }
         RefreshVisuals();

@@ -87,19 +87,19 @@
             <!-- Primary Actions -->
             <Button Style="{StaticResource TrayMenuItemButton}" Click="OnOpenClick">
                 <Grid>
-                    <TextBlock Text="打开主界面" VerticalAlignment="Center" />
-                    <TextBlock Text="左键" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
+                    <TextBlock x:Name="MenuOpenText" Text="打开主界面" VerticalAlignment="Center" />
+                    <TextBlock x:Name="MenuOpenHint" Text="左键" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
                                Foreground="{DynamicResource InkMuted}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
             </Button>
 
             <Button Style="{StaticResource TrayMenuItemButton}" Click="OnReconnectClick">
-                <TextBlock Text="重新连接遥控器" VerticalAlignment="Center" />
+                <TextBlock x:Name="MenuReconnectText" Text="重新连接遥控器" VerticalAlignment="Center" />
             </Button>
 
             <Button Style="{StaticResource TrayMenuItemButton}" Click="OnToggleMappingClick">
                 <Grid>
-                    <TextBlock Text="启用按键映射" VerticalAlignment="Center" />
+                    <TextBlock x:Name="MenuMappingText" Text="启用按键映射" VerticalAlignment="Center" />
                     <Border x:Name="MappingBadge"
                             HorizontalAlignment="Right" VerticalAlignment="Center"
                             CornerRadius="8" Padding="7,1.5"
@@ -113,7 +113,7 @@
             <Border Height="1" Background="{DynamicResource BorderHairline}" Margin="4,6" />
 
             <Button Style="{StaticResource TrayMenuItemButton}" Click="OnExitClick">
-                <TextBlock Text="退出 Koda" Foreground="{DynamicResource ErrBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="MenuExitText" Text="退出 Koda" Foreground="{DynamicResource ErrBrush}" VerticalAlignment="Center" />
             </Button>
             </StackPanel>
         </Border>

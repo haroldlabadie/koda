@@ -1,61 +1,65 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!-- Surface & Ink Palette: Warm Matte Charcoal (Dark) -->
-    <SolidColorBrush x:Key="BgCanvas" Color="#101113" />
-    <SolidColorBrush x:Key="BgSurface" Color="#17191D" />
-    <SolidColorBrush x:Key="BgElevated" Color="#1F2228" />
-    <SolidColorBrush x:Key="BgHover" Color="#272B33" />
-    <SolidColorBrush x:Key="BorderHairline" Color="#262A32" />
-    <SolidColorBrush x:Key="BorderStrong" Color="#383E4A" />
+    <!-- Surface & Ink Palette: Soft Warm Graphite (Dark) -->
+    <SolidColorBrush x:Key="BgCanvas" Color="#1A1D23" />
+    <SolidColorBrush x:Key="BgSurface" Color="#22262E" />
+    <SolidColorBrush x:Key="BgElevated" Color="#2B303A" />
+    <SolidColorBrush x:Key="BgHover" Color="#343A46" />
+    <SolidColorBrush x:Key="BorderHairline" Color="#313744" />
+    <SolidColorBrush x:Key="BorderStrong" Color="#454D5E" />
 
-    <SolidColorBrush x:Key="InkPrimary" Color="#F1F2F4" />
-    <SolidColorBrush x:Key="InkSecondary" Color="#9AA2AF" />
-    <SolidColorBrush x:Key="InkMuted" Color="#777F8E" />
+    <SolidColorBrush x:Key="InkPrimary" Color="#F2F4F7" />
+    <SolidColorBrush x:Key="InkSecondary" Color="#AAB2C0" />
+    <SolidColorBrush x:Key="InkMuted" Color="#848C9C" />
 
     <!-- Single Signature Functional Accent: Braun Record Vermilion -->
     <SolidColorBrush x:Key="AccentBrush" Color="#E5593C" />
     <SolidColorBrush x:Key="AccentHoverBrush" Color="#F06A4E" />
-    <SolidColorBrush x:Key="AccentDimBrush" Color="#2E1D1B" />
-    <SolidColorBrush x:Key="AccentChipInk" Color="#F47A60" />
+    <SolidColorBrush x:Key="AccentDimBrush" Color="#3A2522" />
+    <SolidColorBrush x:Key="AccentChipInk" Color="#F6846B" />
+
+    <!-- Floating Top Notice Surface (opaque so overlaid text stays crisp) -->
+    <SolidColorBrush x:Key="NoticeSurfaceBg" Color="#2D2322" />
+    <SolidColorBrush x:Key="NoticeBorderBrush" Color="#B64E38" />
 
     <!-- Status Semantics -->
-    <SolidColorBrush x:Key="OkBrush" Color="#46B87A" />
-    <SolidColorBrush x:Key="WarnBrush" Color="#DDA03E" />
-    <SolidColorBrush x:Key="ErrBrush" Color="#D94C4C" />
+    <SolidColorBrush x:Key="OkBrush" Color="#4CC081" />
+    <SolidColorBrush x:Key="WarnBrush" Color="#E3A746" />
+    <SolidColorBrush x:Key="ErrBrush" Color="#E05555" />
 
     <!-- Scrollbar -->
-    <SolidColorBrush x:Key="ScrollThumb" Color="#2E333E" />
-    <SolidColorBrush x:Key="ScrollThumbHover" Color="#485060" />
+    <SolidColorBrush x:Key="ScrollThumb" Color="#3A4150" />
+    <SolidColorBrush x:Key="ScrollThumbHover" Color="#535D70" />
 
-    <!-- G9N9N Hardware Canvas Tokens (Matte Charcoal Edition) -->
-    <SolidColorBrush x:Key="RemoteShadow" Color="#08090B" />
+    <!-- G9N9N Hardware Canvas Tokens (Matte Graphite Edition) -->
+    <SolidColorBrush x:Key="RemoteShadow" Color="#101217" />
     <LinearGradientBrush x:Key="RemoteShellBg" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Color="#23262E" Offset="0" />
-        <GradientStop Color="#1A1D22" Offset="0.52" />
-        <GradientStop Color="#14161A" Offset="1" />
+        <GradientStop Color="#2F3440" Offset="0" />
+        <GradientStop Color="#262A33" Offset="0.52" />
+        <GradientStop Color="#1F232B" Offset="1" />
     </LinearGradientBrush>
-    <SolidColorBrush x:Key="RemoteShellBorder" Color="#343944" />
-    <SolidColorBrush x:Key="RemoteDishBg" Color="#1C1F26" />
-    <SolidColorBrush x:Key="RemoteDishStroke" Color="#333843" />
-    <SolidColorBrush x:Key="RemoteKeyFill" Color="#21242B" />
-    <SolidColorBrush x:Key="RemoteKeyOkFill" Color="#252932" />
-    <SolidColorBrush x:Key="RemoteKeyBorder" Color="#353B47" />
-    <SolidColorBrush x:Key="RemoteKeyGlyph" Color="#9AA2B0" />
-    <SolidColorBrush x:Key="RemoteKeyGlyphStrong" Color="#D3D8E1" />
-    <SolidColorBrush x:Key="RemoteAssistantFill" Color="#282C35" />
-    <SolidColorBrush x:Key="RemoteAssistantBorder" Color="#424959" />
-    <SolidColorBrush x:Key="RemoteAssistantGlyph" Color="#DCE1EA" />
-    <SolidColorBrush x:Key="RemoteSelectedFill" Color="#31201D" />
-    <SolidColorBrush x:Key="RemoteSmartVoiceBorder" Color="#9C4534" />
-    <SolidColorBrush x:Key="RemoteRockerBg" Color="#22252C" />
-    <SolidColorBrush x:Key="RemoteRockerBorder" Color="#363C47" />
-    <SolidColorBrush x:Key="RemoteRockerSplit" Color="#14161A" />
-    <SolidColorBrush x:Key="RemotePowerPillBg" Color="#16181D" />
-    <SolidColorBrush x:Key="RemotePowerPillBorder" Color="#2B303A" />
-    <SolidColorBrush x:Key="RemoteLedIdle" Color="#3A404C" />
-    <SolidColorBrush x:Key="RemoteEngraving" Color="#4A505D" />
+    <SolidColorBrush x:Key="RemoteShellBorder" Color="#434A5A" />
+    <SolidColorBrush x:Key="RemoteDishBg" Color="#282C36" />
+    <SolidColorBrush x:Key="RemoteDishStroke" Color="#3F4656" />
+    <SolidColorBrush x:Key="RemoteKeyFill" Color="#2D323D" />
+    <SolidColorBrush x:Key="RemoteKeyOkFill" Color="#323845" />
+    <SolidColorBrush x:Key="RemoteKeyBorder" Color="#434B5C" />
+    <SolidColorBrush x:Key="RemoteKeyGlyph" Color="#A7B0BF" />
+    <SolidColorBrush x:Key="RemoteKeyGlyphStrong" Color="#DCE1EA" />
+    <SolidColorBrush x:Key="RemoteAssistantFill" Color="#353B48" />
+    <SolidColorBrush x:Key="RemoteAssistantBorder" Color="#50586A" />
+    <SolidColorBrush x:Key="RemoteAssistantGlyph" Color="#E4E8F0" />
+    <SolidColorBrush x:Key="RemoteSelectedFill" Color="#3F2825" />
+    <SolidColorBrush x:Key="RemoteSmartVoiceBorder" Color="#B2513D" />
+    <SolidColorBrush x:Key="RemoteRockerBg" Color="#2E333E" />
+    <SolidColorBrush x:Key="RemoteRockerBorder" Color="#444C5C" />
+    <SolidColorBrush x:Key="RemoteRockerSplit" Color="#1E222A" />
+    <SolidColorBrush x:Key="RemotePowerPillBg" Color="#20242C" />
+    <SolidColorBrush x:Key="RemotePowerPillBorder" Color="#383E4C" />
+    <SolidColorBrush x:Key="RemoteLedIdle" Color="#4D5566" />
+    <SolidColorBrush x:Key="RemoteEngraving" Color="#5C6475" />
 
     <!-- Voice HUD -->
-    <SolidColorBrush x:Key="HudBg" Color="#EE14161A" />
-    <SolidColorBrush x:Key="HudBorder" Color="#333944" />
+    <SolidColorBrush x:Key="HudBg" Color="#EE1F232B" />
+    <SolidColorBrush x:Key="HudBorder" Color="#3E4554" />
 </ResourceDictionary>

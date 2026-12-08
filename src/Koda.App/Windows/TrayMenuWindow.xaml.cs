@@ -4,7 +4,9 @@ using System.Windows.Forms;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Koda.Core.Config;
 using Koda.Core.Interfaces;
+using Koda.Core.Localization;
 using Brush = System.Windows.Media.Brush;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
@@ -46,8 +48,12 @@ public partial class TrayMenuWindow : Window
     public TrayMenuWindow()
     {
         InitializeComponent();
+        KodaStrings.LanguageChanged += OnLanguageChanged;
+        Closed += (_, _) => KodaStrings.LanguageChanged -= OnLanguageChanged;
         RefreshVisuals();
     }
+
+    private void OnLanguageChanged(AppLanguage _) => Dispatcher.BeginInvoke(RefreshVisuals);
 
     public void UpdateState(ConnectionState connectionState, bool recording, bool mappingEnabled)
     {
@@ -116,10 +122,16 @@ public partial class TrayMenuWindow : Window
 
     private void RefreshVisuals()
     {
+        MenuOpenText.Text = KodaStrings.T("打开主界面", "Open Koda");
+        MenuOpenHint.Text = KodaStrings.T("左键", "Click");
+        MenuReconnectText.Text = KodaStrings.T("重新连接遥控器", "Reconnect Remote");
+        MenuMappingText.Text = KodaStrings.T("启用按键映射", "Button Mapping");
+        MenuExitText.Text = KodaStrings.T("退出 Koda", "Exit Koda");
+
         if (_recording)
         {
             StatusDot.Fill = Res("AccentBrush");
-            StatusLabel.Text = "正在录音";
+            StatusLabel.Text = KodaStrings.T("正在录音", "Recording");
         }
         else
         {
@@ -132,10 +144,10 @@ public partial class TrayMenuWindow : Window
             };
             StatusLabel.Text = _connectionState switch
             {
-                ConnectionState.Connected => "已连接遥控器",
-                ConnectionState.Connecting => "正在连接遥控器…",
-                ConnectionState.Error => "遥控器连接故障",
-                _ => "未连接遥控器"
+                ConnectionState.Connected => KodaStrings.T("已连接遥控器", "Remote Connected"),
+                ConnectionState.Connecting => KodaStrings.T("正在连接遥控器…", "Connecting…"),
+                ConnectionState.Error => KodaStrings.T("遥控器连接故障", "Connection Error"),
+                _ => KodaStrings.T("未连接遥控器", "Disconnected")
             };
         }
 
@@ -143,13 +155,13 @@ public partial class TrayMenuWindow : Window
         {
             MappingBadge.Background = Res("AccentDimBrush");
             MappingBadgeText.Foreground = Res("AccentChipInk");
-            MappingBadgeText.Text = "已开启";
+            MappingBadgeText.Text = KodaStrings.T("已开启", "On");
         }
         else
         {
             MappingBadge.Background = Res("BgElevated");
             MappingBadgeText.Foreground = Res("InkMuted");
-            MappingBadgeText.Text = "已暂停";
+            MappingBadgeText.Text = KodaStrings.T("已暂停", "Paused");
         }
     }
 

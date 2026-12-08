@@ -18,6 +18,10 @@
     <SolidColorBrush x:Key="AccentDimBrush" Color="#FAEAE6" />
     <SolidColorBrush x:Key="AccentChipInk" Color="#C44126" />
 
+    <!-- Floating Top Notice Surface (opaque so overlaid text stays crisp) -->
+    <SolidColorBrush x:Key="NoticeSurfaceBg" Color="#FDF2EE" />
+    <SolidColorBrush x:Key="NoticeBorderBrush" Color="#E09482" />
+
     <!-- Status Semantics -->
     <SolidColorBrush x:Key="OkBrush" Color="#2E9D62" />
     <SolidColorBrush x:Key="WarnBrush" Color="#C68822" />

@@ -23,6 +23,7 @@
 
     <!-- Minimal Ghost Button -->
     <Style x:Key="GhostButton" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Foreground" Value="{DynamicResource InkSecondary}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderHairline}" />
@@ -62,6 +63,7 @@
 
     <!-- Primary Accent Button -->
     <Style x:Key="PrimaryButton" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
         <Setter Property="Foreground" Value="#FFFFFF" />
         <Setter Property="BorderThickness" Value="0" />
@@ -91,6 +93,7 @@
 
     <!-- Titlebar Window Control Button -->
     <Style x:Key="ChromeButton" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Width" Value="34" />
         <Setter Property="Height" Value="28" />
         <Setter Property="Background" Value="Transparent" />
@@ -116,9 +119,13 @@
 
     <!-- Segmented Navigation Tab RadioButton -->
     <Style x:Key="SegmentTab" TargetType="RadioButton">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Foreground" Value="{DynamicResource InkSecondary}" />
         <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Padding" Value="14,6" />
+        <Setter Property="Padding" Value="14,5" />
+        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="FontFamily" Value="{StaticResource SansFont}" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="FontWeight" Value="Medium" />
@@ -128,9 +135,11 @@
                 <ControlTemplate TargetType="RadioButton">
                     <Border x:Name="Bd"
                             Background="{TemplateBinding Background}"
-                            CornerRadius="6"
+                            CornerRadius="5.5"
                             Padding="{TemplateBinding Padding}">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Margin="0,-0.5,0,0.5" />
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
@@ -150,8 +159,18 @@
         </Setter>
     </Style>
 
+    <!-- Compact Segmented Pill RadioButton (for Settings Appearance / Language toggles) -->
+    <Style x:Key="CompactSegmentPill" TargetType="RadioButton" BasedOn="{StaticResource SegmentTab}">
+        <Setter Property="Padding" Value="12,0" />
+        <Setter Property="Height" Value="26" />
+        <Setter Property="MinHeight" Value="26" />
+        <Setter Property="MinWidth" Value="58" />
+        <Setter Property="FontSize" Value="11.5" />
+    </Style>
+
     <!-- Pill Toggle Switch (CheckBox) -->
     <Style x:Key="PillToggle" TargetType="CheckBox">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="Template">
@@ -229,6 +248,7 @@
 
     <!-- Clean Studio ComboBox (StaysOpen=False so clicking outside or pressing Esc cleanly closes the popup) -->
     <Style x:Key="StudioComboBox" TargetType="ComboBox">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Background" Value="{DynamicResource BgCanvas}" />
         <Setter Property="Foreground" Value="{DynamicResource InkPrimary}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderHairline}" />
@@ -333,6 +353,7 @@
 
     <!-- Studio Precision Slider -->
     <Style x:Key="StudioSlider" TargetType="Slider">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="IsMoveToPointEnabled" Value="True" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="Cursor" Value="Hand" />

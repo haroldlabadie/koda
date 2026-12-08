@@ -1,7 +1,9 @@
 using System.Drawing;
 using System.Windows.Forms;
 using Koda.App.Windows;
+using Koda.Core.Config;
 using Koda.Core.Interfaces;
+using Koda.Core.Localization;
 
 namespace Koda.App.Services;
 
@@ -10,6 +12,9 @@ public sealed class TrayIconManager : IDisposable
     private readonly NotifyIcon _notifyIcon;
     private readonly Icon _fixedIcon;
     private readonly TrayMenuWindow _menuWindow;
+    private ConnectionState _lastConnState = ConnectionState.Disconnected;
+    private bool _lastRecording;
+    private bool _lastMappingEnabled = true;
     private long _lastBalloonTick;
 
     internal Icon? CurrentIcon => _notifyIcon.Icon;
@@ -32,9 +37,10 @@ public sealed class TrayIconManager : IDisposable
         _notifyIcon = new NotifyIcon
         {
             Icon = _fixedIcon,
-            Text = "Koda · 等待遥控器",
+            Text = KodaStrings.T("Koda · 等待遥控器", "Koda · Waiting for remote"),
             Visible = true
         };
+        KodaStrings.LanguageChanged += OnLanguageChanged;
         _notifyIcon.MouseUp += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
@@ -49,16 +55,23 @@ public sealed class TrayIconManager : IDisposable
         };
     }
 
+    private void OnLanguageChanged(AppLanguage _) =>
+        UpdateState(_lastConnState, _lastRecording, _lastMappingEnabled);
+
     public void UpdateState(ConnectionState connectionState, bool recording, bool mappingEnabled)
     {
+        _lastConnState = connectionState;
+        _lastRecording = recording;
+        _lastMappingEnabled = mappingEnabled;
+
         _notifyIcon.Text = recording
-            ? "Koda · 正在录音"
+            ? KodaStrings.T("Koda · 正在录音", "Koda · Recording")
             : connectionState switch
             {
-                ConnectionState.Connected => "Koda · 已连接遥控器",
-                ConnectionState.Connecting => "Koda · 正在连接遥控器",
-                ConnectionState.Error => "Koda · 遥控器连接故障",
-                _ => "Koda · 未连接遥控器"
+                ConnectionState.Connected => KodaStrings.T("Koda · 已连接遥控器", "Koda · Connected"),
+                ConnectionState.Connecting => KodaStrings.T("Koda · 正在连接遥控器", "Koda · Connecting"),
+                ConnectionState.Error => KodaStrings.T("Koda · 遥控器连接故障", "Koda · Connection error"),
+                _ => KodaStrings.T("Koda · 未连接遥控器", "Koda · Disconnected")
             };
 
         _menuWindow.UpdateState(connectionState, recording, mappingEnabled);
@@ -119,6 +132,7 @@ public sealed class TrayIconManager : IDisposable
 
     public void Dispose()
     {
+        KodaStrings.LanguageChanged -= OnLanguageChanged;
         _menuWindow.Close();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();

@@ -4,8 +4,8 @@
         xmlns:ctrl="clr-namespace:Koda.App.Controls"
         Title="Koda"
         Icon="pack://application:,,,/Assets/koda.ico"
-        Width="960" Height="696"
-        MinWidth="880" MinHeight="620"
+        Width="980" Height="700"
+        MinWidth="900" MinHeight="620"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         AllowsTransparency="False"
@@ -32,16 +32,16 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- Top Studio Header Bar -->
+            <!-- Top Studio Header Bar (symmetric *, Auto, * keeps center nav strictly locked) -->
             <Grid Grid.Row="0" Margin="20,0,12,0">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
                 <!-- Brand Wordmark + Hardware Pill -->
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
                     <Image x:Name="BrandLogo"
                            Source="pack://application:,,,/Assets/koda-256.png"
                            Width="20" Height="20"
@@ -54,23 +54,30 @@
                                FontWeight="SemiBold"
                                Foreground="{DynamicResource InkPrimary}"
                                VerticalAlignment="Center" />
-                    <TextBlock Text="·" Margin="10,0" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" />
+                    <TextBlock Text="·" Margin="8,0" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" />
                     <Border x:Name="HeaderStatusPill"
                             Background="{DynamicResource BgSurface}"
                             BorderBrush="{DynamicResource BorderHairline}"
                             BorderThickness="1"
                             CornerRadius="12"
-                            Padding="10,4"
+                            Padding="9,4"
+                            MaxWidth="204"
                             WindowChrome.IsHitTestVisibleInChrome="True"
                             ToolTip="遥控器连接状态">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse x:Name="HeaderBleDot" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,7,0" />
-                            <TextBlock x:Name="HeaderRemoteText" Text="未连接遥控器"
-                                       FontSize="11.5" Foreground="{DynamicResource InkSecondary}" VerticalAlignment="Center" />
-                            <TextBlock x:Name="HeaderMetaText" Text=""
-                                       FontFamily="{StaticResource SansFont}" FontSize="11.5"
-                                       Foreground="{DynamicResource InkMuted}" Margin="8,0,0,0" VerticalAlignment="Center" />
-                        </StackPanel>
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Ellipse x:Name="HeaderBleDot" Grid.Column="0" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="HeaderRemoteText" Grid.Column="1" Text="未连接遥控器"
+                                       FontSize="11.5" Foreground="{DynamicResource InkSecondary}"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <TextBlock x:Name="HeaderMetaText" Grid.Column="2" Text=""
+                                       FontFamily="{StaticResource MonoFont}" FontSize="11"
+                                       Foreground="{DynamicResource InkMuted}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                        </Grid>
                     </Border>
                     <Border x:Name="HeaderRecordingPill"
                             Visibility="Collapsed"
@@ -78,11 +85,11 @@
                             BorderBrush="{DynamicResource AccentBrush}"
                             BorderThickness="1"
                             CornerRadius="12"
-                            Padding="9,3.5"
-                            Margin="8,0,0,0"
+                            Padding="8,3"
+                            Margin="6,0,0,0"
                             ToolTip="正在采集遥控器语音">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,6,0" />
+                            <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,5,0" />
                             <TextBlock x:Name="HeaderRecordingText" Text="录音中"
                                        FontSize="11" FontWeight="Medium"
                                        Foreground="{DynamicResource AccentChipInk}" VerticalAlignment="Center" />
@@ -90,8 +97,9 @@
                     </Border>
                 </StackPanel>
 
-                <!-- Segmented Navigation -->
-                <Border Grid.Column="1"
+                <!-- Segmented Navigation (strictly centered, never shifted by left badges) -->
+                <Border x:Name="HeaderNavPill"
+                        Grid.Column="1"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"
                         Background="{DynamicResource BgSurface}"
@@ -108,7 +116,7 @@
                 </Border>
 
                 <!-- Theme Toggle + Window Chrome Controls -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
+                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button x:Name="BtnThemeToggle" Style="{StaticResource ChromeButton}" Click="OnThemeToggleClick" ToolTip="切换深色 / 浅色外观" Margin="0,0,4,0">
                         <Grid Width="14" Height="14">
                             <!-- Sun icon (shown in Dark mode to switch to Light) -->
@@ -164,8 +172,8 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
-                            <!-- Live Level & Phase -->
-                            <Grid Grid.Row="0">
+                            <!-- Live Level & Phase (fixed height prevents jitter on recording toggle) -->
+                            <Grid Grid.Row="0" Height="26">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
@@ -182,7 +190,7 @@
                                         VerticalAlignment="Center" ClipToBounds="True" Visibility="Hidden">
                                     <Border x:Name="LiveLevelFill" HorizontalAlignment="Left" Width="0" CornerRadius="2" Background="{DynamicResource AccentBrush}" />
                                 </Border>
-                                <Button Grid.Column="2" x:Name="BtnReconnect" Content="重连" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Click="OnReconnectClick" />
+                                <Button Grid.Column="2" x:Name="BtnReconnect" Content="重连" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" VerticalAlignment="Center" Click="OnReconnectClick" />
                             </Grid>
 
                             <!-- 3 Quiet Subsystem Indicators -->
@@ -192,17 +200,17 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" ToolTip="遥控器蓝牙连接状态（绿=已连接，黄=连接中，灰=未连接，红=异常）">
+                                <StackPanel x:Name="StatusBlePanel" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" ToolTip="遥控器蓝牙连接状态（绿=已连接，黄=连接中，灰=未连接，红=异常）">
                                     <Ellipse x:Name="DotBle" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="蓝牙连接" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
+                                    <TextBlock x:Name="LblSubBle" Text="蓝牙连接" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="遥控器按键捕获通道状态（4 ms 低延迟监听）">
+                                <StackPanel x:Name="StatusEtwPanel" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="遥控器按键捕获通道状态（4 ms 低延迟监听）">
                                     <Ellipse x:Name="DotEtw" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="按键监听" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
+                                    <TextBlock x:Name="LblSubEtw" Text="按键监听" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="VB-CABLE 虚拟麦克风通道状态">
+                                <StackPanel x:Name="StatusAudioPanel" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="VB-CABLE 虚拟麦克风通道状态">
                                     <Ellipse x:Name="DotAudio" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" />
-                                    <TextBlock Text="虚拟麦克风" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
+                                    <TextBlock x:Name="LblSubAudio" Text="虚拟麦克风" FontFamily="{StaticResource SansFont}" FontSize="11" Foreground="{DynamicResource InkSecondary}" />
                                 </StackPanel>
                             </Grid>
                         </Grid>
@@ -211,15 +219,10 @@
 
                 <Border Grid.Column="1" Background="{DynamicResource BorderHairline}" />
 
-                <!-- Right Inspector Stage -->
+                <!-- Right Inspector Stage (single layer + floating top notice overlay = zero reflow) -->
                 <Grid Grid.Column="2" Background="{DynamicResource BgCanvas}">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
                     <!-- VIEW 1: Button Mapping Inspector -->
-                    <ScrollViewer x:Name="ViewRemote" Grid.Row="0" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
+                    <ScrollViewer x:Name="ViewRemote" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
                         <StackPanel>
                             <!-- Inspector Header -->
                             <Grid Margin="0,0,0,22">
@@ -228,15 +231,15 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <TextBlock Text="按键映射" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
+                                    <TextBlock x:Name="LblRemoteSection" Text="按键映射" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
                                     <TextBlock x:Name="SelectedBtnTitle" Text="Netflix"
                                                FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
                                                Foreground="{DynamicResource InkPrimary}" />
                                 </StackPanel>
 
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                                <StackPanel x:Name="MappingTogglePanel" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                                             ToolTip="关闭后暂时停用所有自定义按键映射（不影响遥控器自带语音键）">
-                                    <TextBlock Text="启用按键映射" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" />
+                                    <TextBlock x:Name="LblEnableMapping" Text="启用按键映射" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" />
                                     <CheckBox x:Name="ToggleMapping" Style="{StaticResource PillToggle}" IsChecked="True" Checked="OnMappingToggleChanged" Unchecked="OnMappingToggleChanged" />
                                 </StackPanel>
                             </Grid>
@@ -250,8 +253,8 @@
                                     Padding="20"
                                     Margin="0,0,0,18">
                                 <StackPanel>
-                                    <TextBlock Text="遥控器自带语音键" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,0,0,6" />
-                                    <TextBlock Text="这颗键由遥控器硬件直接唤起麦克风，不能改成其他普通按键；可以在下方选择它的录音方式："
+                                    <TextBlock x:Name="LblAssistantTitle" Text="遥控器自带语音键" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,0,0,6" />
+                                    <TextBlock x:Name="LblAssistantDesc" Text="这颗键由遥控器硬件直接唤起麦克风，不能改成其他普通按键；可以在下方选择它的录音方式："
                                                TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource InkSecondary}" Margin="0,0,0,16" />
                                     <ComboBox x:Name="ComboNativeVoiceMode" Style="{StaticResource StudioComboBox}" SelectionChanged="OnNativeVoiceModeChanged" />
                                 </StackPanel>
@@ -272,8 +275,8 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="单击" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                            <TextBlock Text="Single" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
+                                            <TextBlock x:Name="LblTriggerSingle" Text="单击" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock x:Name="LblTriggerSingleSub" Text="Single" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboSingle" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
@@ -292,8 +295,8 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="双击" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                            <TextBlock Text="Double" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
+                                            <TextBlock x:Name="LblTriggerDouble" Text="双击" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock x:Name="LblTriggerDoubleSub" Text="Double" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboDouble" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
@@ -312,8 +315,8 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="长按" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                            <TextBlock Text="Hold" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
+                                            <TextBlock x:Name="LblTriggerLong" Text="长按" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                            <TextBlock x:Name="LblTriggerLongSub" Text="Hold" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{DynamicResource InkMuted}" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1">
                                             <ComboBox x:Name="ComboLong" Style="{StaticResource StudioComboBox}" SelectionChanged="OnBindingComboChanged" />
@@ -333,10 +336,10 @@
                     </ScrollViewer>
 
                     <!-- VIEW 2: Voice & Dictation Studio -->
-                    <ScrollViewer x:Name="ViewVoice" Grid.Row="0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
+                    <ScrollViewer x:Name="ViewVoice" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
                         <StackPanel>
-                            <TextBlock Text="语音输入设置" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
-                            <TextBlock Text="语音输入" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
+                            <TextBlock x:Name="LblVoiceSection" Text="语音输入设置" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
+                            <TextBlock x:Name="LblVoiceTitle" Text="语音输入" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
                                        Foreground="{DynamicResource InkPrimary}" Margin="0,0,0,20" />
 
                             <!-- Dictation Engine Card -->
@@ -345,19 +348,19 @@
                                 <StackPanel>
                                     <Grid Margin="0,0,0,14">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="120" />
+                                            <ColumnDefinition Width="128" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="语音输入法" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock x:Name="LblVoiceEngine" Text="语音输入法" Style="{StaticResource FieldLabel}" />
                                         <ComboBox x:Name="ComboEngine" Grid.Column="1" Style="{StaticResource StudioComboBox}" SelectionChanged="OnVoiceSettingChanged" />
                                     </Grid>
 
                                     <Grid Margin="0,0,0,14">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="120" />
+                                            <ColumnDefinition Width="128" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="输入法快捷键" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock x:Name="LblVoiceShortcut" Text="输入法快捷键" Style="{StaticResource FieldLabel}" />
                                         <TextBox x:Name="BoxDictationShortcut" Grid.Column="1" Style="{StaticResource StudioTextBox}"
                                                  ctrl:TextBoxAssist.Placeholder="点击此处按住组合键（如 Ctrl+Shift+Win）松手录入，Backspace 清空"
                                                  ToolTip="点击输入框，按住输入法的语音快捷键（如 Ctrl+Shift+Win）松手即可录入，按 Backspace 清空"
@@ -368,16 +371,16 @@
 
                                     <Grid>
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="120" />
+                                            <ColumnDefinition Width="128" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="输入法唤起方式" Style="{StaticResource FieldLabel}"
+                                        <TextBlock x:Name="LblVoiceTriggerStyle" Text="输入法唤起方式" Style="{StaticResource FieldLabel}"
                                                    ToolTip="对应电脑端输入法自身的快捷键规则，不影响遥控器手势" />
                                         <ComboBox x:Name="ComboTriggerStyle" Grid.Column="1" Style="{StaticResource StudioComboBox}" SelectionChanged="OnVoiceSettingChanged" />
                                     </Grid>
 
-                                    <TextBlock Text="提示：以上是电脑端输入法软件本身的快捷键规则（微信输入法为按一下开/关），不影响遥控器手势；遥控器始终同时支持按一下说话与按住说话。"
-                                               FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="120,10,0,0" />
+                                    <TextBlock x:Name="LblVoiceTriggerHint" Text="提示：以上是电脑端输入法软件本身的快捷键规则（微信输入法为按一下开/关），不影响遥控器手势；遥控器始终同时支持按一下说话与按住说话。"
+                                               FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="128,10,0,0" />
                                 </StackPanel>
                             </Border>
 
@@ -386,14 +389,14 @@
                                     BorderThickness="1" CornerRadius="10" Padding="22" Margin="0,0,0,16">
                                 <StackPanel>
                                     <!-- Mic Gain -->
-                                    <StackPanel Margin="0,0,0,16">
+                                    <StackPanel Margin="0,0,0,14">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="120" />
+                                                <ColumnDefinition Width="128" />
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="64" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="麦克风增益" Style="{StaticResource FieldLabel}"
+                                            <TextBlock x:Name="LblMicGain" Text="麦克风增益" Style="{StaticResource FieldLabel}"
                                                        ToolTip="调整麦克风放大倍数，内置防爆音保护；录音后会自动给出建议值" />
                                             <Slider x:Name="SliderGain" Grid.Column="1" Style="{StaticResource StudioSlider}"
                                                     Minimum="-6" Maximum="24" Value="10" TickFrequency="1" IsSnapToTickEnabled="True"
@@ -403,7 +406,8 @@
                                                        Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                         </Grid>
 
-                                        <Grid x:Name="GainAdviceRow" Margin="120,6,0,0">
+                                        <!-- Fixed 30px height eliminates any vertical jump when the Apply button shows/hides -->
+                                        <Grid x:Name="GainAdviceRow" Height="30" Margin="128,4,0,0">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
@@ -412,11 +416,11 @@
                                                 <Ellipse x:Name="GainAdviceDot" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" VerticalAlignment="Center" />
                                                 <TextBlock x:Name="TextGainAdvice" Text="录音后将根据实际音量自动给出增益建议"
                                                            FontSize="11.5" Foreground="{DynamicResource InkMuted}"
-                                                           TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                             </StackPanel>
                                             <Button x:Name="BtnApplyGainAdvice" Grid.Column="1" Content="应用"
-                                                    Style="{StaticResource GhostButton}" Padding="10,3" FontSize="11.5"
-                                                    Margin="10,0,0,0" Visibility="Collapsed"
+                                                    Style="{StaticResource GhostButton}" Height="26" Padding="10,0" FontSize="11.5"
+                                                    Margin="10,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"
                                                     Click="OnApplyGainAdviceClick" />
                                         </Grid>
                                     </StackPanel>
@@ -424,11 +428,11 @@
                                     <!-- Hold vs Tap Threshold -->
                                     <Grid Margin="0,0,0,16">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="120" />
+                                            <ColumnDefinition Width="128" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="64" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="长按判定时长" Style="{StaticResource FieldLabel}"
+                                        <TextBlock x:Name="LblHoldThreshold" Text="长按判定时长" Style="{StaticResource FieldLabel}"
                                                    ToolTip="按住超过该时长视为「按住说话」（松手即停），短于该时长视为「按一下说话」（再按一下停止）" />
                                         <Slider x:Name="SliderHoldMs" Grid.Column="1" Style="{StaticResource StudioSlider}"
                                                 Minimum="300" Maximum="1000" Value="550" TickFrequency="50" IsSnapToTickEnabled="True"
@@ -441,10 +445,10 @@
                                     <!-- Auto Stop -->
                                     <Grid>
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="120" />
+                                            <ColumnDefinition Width="128" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="单次最长录音" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock x:Name="LblAutoStop" Text="单次最长录音" Style="{StaticResource FieldLabel}" />
                                         <ComboBox x:Name="ComboAutoStop" Grid.Column="1" Style="{StaticResource StudioComboBox}" SelectionChanged="OnVoiceSettingChanged" />
                                     </Grid>
                                 </StackPanel>
@@ -459,8 +463,8 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Margin="0,0,16,0">
-                                        <TextBlock Text="无声异常自动恢复" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
-                                        <TextBlock Text="开始录音后若收不到声音或虚拟麦克风被静音，自动重新激活麦克风，不打断当前语音输入"
+                                        <TextBlock x:Name="LblSilentHealTitle" Text="无声异常自动恢复" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource InkPrimary}" />
+                                        <TextBlock x:Name="LblSilentHealDesc" Text="开始录音后若收不到声音或虚拟麦克风被静音，自动重新激活麦克风，不打断当前语音输入"
                                                    FontSize="11.5" Foreground="{DynamicResource InkMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                     </StackPanel>
                                     <CheckBox x:Name="ToggleSilentHeal" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="True"
@@ -471,7 +475,7 @@
                     </ScrollViewer>
 
                     <!-- VIEW 3: Telemetry, Health & System -->
-                    <ScrollViewer x:Name="ViewDiag" Grid.Row="0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
+                    <ScrollViewer x:Name="ViewDiag" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}" Padding="32,26">
                         <StackPanel>
                             <Grid Margin="0,0,0,20">
                                 <Grid.ColumnDefinitions>
@@ -479,43 +483,43 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <TextBlock Text="设备状态与系统设置" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
-                                    <TextBlock Text="状态与设置" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
+                                    <TextBlock x:Name="LblDiagSection" Text="设备状态与系统设置" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
+                                    <TextBlock x:Name="LblDiagTitle" Text="状态与设置" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
                                                Foreground="{DynamicResource InkPrimary}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
-                                    <Button Content="重新检测" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="OnRefreshHealthClick" />
-                                    <Button Content="打开日志目录" Style="{StaticResource GhostButton}" Click="OnOpenLogFolderClick" />
+                                    <Button x:Name="BtnRecheck" Content="重新检测" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="OnRefreshHealthClick" />
+                                    <Button x:Name="BtnOpenLogs" Content="打开日志目录" Style="{StaticResource GhostButton}" Click="OnOpenLogFolderClick" />
                                 </StackPanel>
                             </Grid>
 
                             <!-- 4 Precision Metric Tiles -->
                             <UniformGrid Columns="4" Margin="0,0,0,16">
-                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,8,0"
+                                <Border x:Name="TileOpenMs" Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,8,0"
                                         ToolTip="最近一次按下语音键到麦克风就绪的耗时">
                                     <StackPanel>
-                                        <TextBlock Text="开麦耗时" Style="{StaticResource MicroLabel}" />
+                                        <TextBlock x:Name="LblMetricOpen" Text="开麦耗时" Style="{StaticResource MicroLabel}" />
                                         <TextBlock x:Name="MetricOpenMs" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0"
+                                <Border x:Name="TileCloseMs" Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0"
                                         ToolTip="最近一次停止录音到音频发送完毕的耗时">
                                     <StackPanel>
-                                        <TextBlock Text="结束耗时" Style="{StaticResource MicroLabel}" />
+                                        <TextBlock x:Name="LblMetricClose" Text="结束耗时" Style="{StaticResource MicroLabel}" />
                                         <TextBlock x:Name="MetricCloseMs" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0"
+                                <Border x:Name="TilePeak" Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0"
                                         ToolTip="最近一次录音检测到的最高音量百分比">
                                     <StackPanel>
-                                        <TextBlock Text="最大音量" Style="{StaticResource MicroLabel}" />
+                                        <TextBlock x:Name="LblMetricPeak" Text="最大音量" Style="{StaticResource MicroLabel}" />
                                         <TextBlock x:Name="MetricPeak" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="8,0,0,0"
+                                <Border x:Name="TileHeals" Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="8,0,0,0"
                                         ToolTip="本次运行中自动修复无声异常的次数">
                                     <StackPanel>
-                                        <TextBlock Text="自动恢复" Style="{StaticResource MicroLabel}" />
+                                        <TextBlock x:Name="LblMetricHeals" Text="自动恢复" Style="{StaticResource MicroLabel}" />
                                         <TextBlock x:Name="MetricHeals" Text="0" FontFamily="{StaticResource MonoFont}" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkPrimary}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Border>
@@ -529,7 +533,7 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="虚拟麦克风 (VB-CABLE)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="LblDiagAudio" Text="虚拟麦克风 (VB-CABLE)" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
                                         <TextBlock x:Name="DiagAudioText" Grid.Column="1" Text="检测中…" FontFamily="{StaticResource SansFont}" FontSize="12" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
@@ -537,7 +541,7 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="按键监听通道" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="LblDiagEtw" Text="按键监听通道" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
                                         <TextBlock x:Name="DiagEtwText" Grid.Column="1" Text="未启动" FontFamily="{StaticResource SansFont}" FontSize="12" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid Margin="0,0,0,10">
@@ -545,7 +549,7 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="快捷键发送通道" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="LblDiagUsb" Text="快捷键发送通道" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
                                         <TextBlock x:Name="DiagUsbText" Grid.Column="1" Text="就绪" FontFamily="{StaticResource SansFont}" FontSize="12" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <Grid>
@@ -553,7 +557,7 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="遥控器信息" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
+                                        <TextBlock x:Name="LblDiagRemote" Text="遥控器信息" Style="{StaticResource FieldLabel}" Margin="0,0,16,0" />
                                         <TextBlock x:Name="DiagFirmwareText" Grid.Column="1" Text="等待连接" FontFamily="{StaticResource SansFont}" FontSize="12" Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                 </StackPanel>
@@ -562,26 +566,44 @@
                             <!-- System Preferences -->
                             <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="20" Margin="0,0,0,16">
                                 <StackPanel>
-                                    <Grid Margin="0,0,0,12">
-                                        <TextBlock Text="界面外观" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" />
+                                    <Grid Margin="0,0,0,12" MinHeight="32">
+                                        <TextBlock x:Name="LblPrefTheme" Text="界面外观" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" VerticalAlignment="Center" />
                                         <Border HorizontalAlignment="Right"
+                                                VerticalAlignment="Center"
+                                                Width="148"
                                                 Background="{DynamicResource BgCanvas}"
                                                 BorderBrush="{DynamicResource BorderHairline}"
                                                 BorderThickness="1"
-                                                CornerRadius="7"
-                                                Padding="2">
-                                            <StackPanel Orientation="Horizontal">
-                                                <RadioButton x:Name="RadioThemeDark" GroupName="ThemeMode" Content="深色" Style="{StaticResource SegmentTab}" Padding="12,4" FontSize="11.5" Checked="OnThemeRadioChanged" />
-                                                <RadioButton x:Name="RadioThemeLight" GroupName="ThemeMode" Content="浅色" Style="{StaticResource SegmentTab}" Padding="12,4" FontSize="11.5" Checked="OnThemeRadioChanged" />
-                                            </StackPanel>
+                                                CornerRadius="8"
+                                                Padding="3">
+                                            <UniformGrid Columns="2">
+                                                <RadioButton x:Name="RadioThemeDark" GroupName="ThemeMode" Content="深色" Style="{StaticResource CompactSegmentPill}" Checked="OnThemeRadioChanged" />
+                                                <RadioButton x:Name="RadioThemeLight" GroupName="ThemeMode" Content="浅色" Style="{StaticResource CompactSegmentPill}" Checked="OnThemeRadioChanged" />
+                                            </UniformGrid>
                                         </Border>
                                     </Grid>
-                                    <Grid Margin="0,0,0,12">
-                                        <TextBlock Text="开机自动启动（静默驻留托盘）" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" />
+                                    <Grid Margin="0,0,0,12" MinHeight="32">
+                                        <TextBlock x:Name="LblPrefLang" Text="界面语言" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" VerticalAlignment="Center" />
+                                        <Border HorizontalAlignment="Right"
+                                                VerticalAlignment="Center"
+                                                Width="148"
+                                                Background="{DynamicResource BgCanvas}"
+                                                BorderBrush="{DynamicResource BorderHairline}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="3">
+                                            <UniformGrid Columns="2">
+                                                <RadioButton x:Name="RadioLangZh" GroupName="AppLanguage" Content="中文" Style="{StaticResource CompactSegmentPill}" Checked="OnLanguageRadioChanged" />
+                                                <RadioButton x:Name="RadioLangEn" GroupName="AppLanguage" Content="English" Style="{StaticResource CompactSegmentPill}" Checked="OnLanguageRadioChanged" />
+                                            </UniformGrid>
+                                        </Border>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,12" MinHeight="24">
+                                        <TextBlock x:Name="LblPrefStartup" Text="开机自动启动（静默驻留托盘）" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" />
                                         <CheckBox x:Name="ToggleStartup" Style="{StaticResource PillToggle}" HorizontalAlignment="Right" Checked="OnSystemSwitchChanged" Unchecked="OnSystemSwitchChanged" />
                                     </Grid>
-                                    <Grid>
-                                        <TextBlock Text="关闭主窗口时最小化到托盘" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" />
+                                    <Grid MinHeight="24">
+                                        <TextBlock x:Name="LblPrefTrayClose" Text="关闭主窗口时最小化到托盘" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource InkPrimary}" />
                                         <CheckBox x:Name="ToggleTrayClose" Style="{StaticResource PillToggle}" IsChecked="True" HorizontalAlignment="Right" Checked="OnSystemSwitchChanged" Unchecked="OnSystemSwitchChanged" />
                                     </Grid>
                                 </StackPanel>
@@ -590,7 +612,7 @@
                             <!-- Live Monospace Event Tail -->
                             <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="14">
                                 <StackPanel>
-                                    <TextBlock Text="运行日志" Style="{StaticResource MicroLabel}" Margin="2,0,0,8" />
+                                    <TextBlock x:Name="LblLogTitle" Text="运行日志" Style="{StaticResource MicroLabel}" Margin="2,0,0,8" />
                                     <TextBox x:Name="LogTailBox"
                                              IsReadOnly="True"
                                              Background="Transparent"
@@ -598,7 +620,7 @@
                                              Foreground="{DynamicResource InkSecondary}"
                                              FontFamily="{StaticResource MonoFont}"
                                              FontSize="10.5"
-                                             Height="132"
+                                             Height="128"
                                              TextWrapping="Wrap"
                                              VerticalScrollBarVisibility="Auto"
                                              HorizontalScrollBarVisibility="Disabled" />
@@ -607,14 +629,43 @@
                         </StackPanel>
                     </ScrollViewer>
 
-                    <!-- Subtle Toast Notice Banner -->
-                    <Border x:Name="NoticeBanner" Grid.Row="1" Visibility="Collapsed"
-                            Background="{DynamicResource AccentDimBrush}"
-                            BorderBrush="{DynamicResource AccentBrush}"
-                            BorderThickness="0,1,0,0"
-                            Padding="20,9">
-                        <TextBlock x:Name="NoticeText" FontSize="12" Foreground="{DynamicResource InkPrimary}" TextWrapping="Wrap" />
-                    </Border>
+                    <!-- Top Floating Overlay Notice Banner (covers content without causing any layout shift) -->
+                    <Grid x:Name="NoticeBanner"
+                          Panel.ZIndex="50"
+                          VerticalAlignment="Top"
+                          HorizontalAlignment="Stretch"
+                          Margin="24,14,24,0"
+                          Visibility="Collapsed">
+                        <!-- Separate shadow layer keeps banner typography razor sharp -->
+                        <Border IsHitTestVisible="False"
+                                CornerRadius="8"
+                                Background="{DynamicResource NoticeSurfaceBg}">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.22" Color="#000000" />
+                            </Border.Effect>
+                        </Border>
+                        <Border Background="{DynamicResource NoticeSurfaceBg}"
+                                BorderBrush="{DynamicResource NoticeBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="14,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Ellipse Grid.Column="0" Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,5,10,0" VerticalAlignment="Top" />
+                                <TextBlock x:Name="NoticeText" Grid.Column="1" FontSize="12" Foreground="{DynamicResource InkPrimary}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center" LineHeight="18" />
+                                <Button x:Name="BtnDismissNotice" Grid.Column="2" Style="{StaticResource ChromeButton}"
+                                        Width="22" Height="22" Margin="10,-2,-4,-2" VerticalAlignment="Top"
+                                        Click="OnDismissNoticeClick" ToolTip="关闭提示">
+                                    <Path Data="M 0 0 L 7 7 M 7 0 L 0 7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" />
+                                </Button>
+                            </Grid>
+                        </Border>
+                    </Grid>
                 </Grid>
             </Grid>
         </Grid>

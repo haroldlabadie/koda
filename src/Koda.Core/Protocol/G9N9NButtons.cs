@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Koda.Core.Localization;
 
 namespace Koda.Core.Protocol;
 
@@ -208,22 +209,22 @@ public static class G9N9NProtocol
 
     public static string DisplayName(G9N9NButton button) => button switch
     {
-        G9N9NButton.Up => "方向上",
-        G9N9NButton.Down => "方向下",
-        G9N9NButton.Left => "方向左",
-        G9N9NButton.Right => "方向右",
-        G9N9NButton.Ok => "确认 (OK)",
-        G9N9NButton.Back => "返回",
-        G9N9NButton.Assistant => "语音键",
-        G9N9NButton.Home => "主页",
-        G9N9NButton.Mute => "静音",
+        G9N9NButton.Up => KodaStrings.T("方向上", "D-Pad Up"),
+        G9N9NButton.Down => KodaStrings.T("方向下", "D-Pad Down"),
+        G9N9NButton.Left => KodaStrings.T("方向左", "D-Pad Left"),
+        G9N9NButton.Right => KodaStrings.T("方向右", "D-Pad Right"),
+        G9N9NButton.Ok => KodaStrings.T("确认 (OK)", "Select (OK)"),
+        G9N9NButton.Back => KodaStrings.T("返回", "Back"),
+        G9N9NButton.Assistant => KodaStrings.T("语音键", "Assistant"),
+        G9N9NButton.Home => KodaStrings.T("主页", "Home"),
+        G9N9NButton.Mute => KodaStrings.T("静音", "Mute"),
         G9N9NButton.YouTube => "YouTube",
         G9N9NButton.Netflix => "Netflix",
-        G9N9NButton.Power => "电源",
-        G9N9NButton.Input => "输入源",
-        G9N9NButton.VolumeUp => "音量 +",
-        G9N9NButton.VolumeDown => "音量 −",
-        _ => "未选择"
+        G9N9NButton.Power => KodaStrings.T("电源", "Power"),
+        G9N9NButton.Input => KodaStrings.T("输入源", "Input"),
+        G9N9NButton.VolumeUp => KodaStrings.T("音量 +", "Volume +"),
+        G9N9NButton.VolumeDown => KodaStrings.T("音量 −", "Volume −"),
+        _ => KodaStrings.T("未选择", "None")
     };
 
     private static bool TryDecodeIndex(byte code, out G9N9NButton button, out bool isDown)

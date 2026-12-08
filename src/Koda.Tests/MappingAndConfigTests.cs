@@ -1,5 +1,6 @@
 using System.IO;
 using Koda.Core.Config;
+using Koda.Core.Localization;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
 using Koda.Windows.Input;
@@ -200,5 +201,35 @@ public sealed class MappingAndConfigTests
         Assert.Contains(Win32InputSender.VK_LCONTROL, mods);
         Assert.Contains(Win32InputSender.VK_LSHIFT, mods);
         Assert.Equal(expectedMainVk, mainKey);
+    }
+
+    [Fact]
+    public void ConfigStore_PersistsLanguageAndKodaStringsSwitchesBilingually()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"koda-lang-{Guid.NewGuid():N}");
+        string path = Path.Combine(tempDir, "config.json");
+        var previous = KodaStrings.CurrentLanguage;
+        try
+        {
+            var store = new ConfigStore(path);
+            store.Update(cfg => cfg.Language = AppLanguage.EnUs);
+            var reloaded = new ConfigStore(path);
+            Assert.Equal(AppLanguage.EnUs, reloaded.Current.Language);
+
+            KodaStrings.Apply(AppLanguage.EnUs);
+            Assert.True(KodaStrings.IsEnglish);
+            Assert.Equal("Smart Voice (Tap / Hold to Talk)", ActionCatalog.Get(ActionKind.SmartVoice).LocalizedLabel);
+            Assert.Equal("Assistant", G9N9NProtocol.DisplayName(G9N9NButton.Assistant));
+
+            KodaStrings.Apply(AppLanguage.ZhCn);
+            Assert.False(KodaStrings.IsEnglish);
+            Assert.Equal("智能语音（按一下说话 / 按住说话）", ActionCatalog.Get(ActionKind.SmartVoice).LocalizedLabel);
+            Assert.Equal("语音键", G9N9NProtocol.DisplayName(G9N9NButton.Assistant));
+        }
+        finally
+        {
+            KodaStrings.Apply(previous);
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
     }
 }

@@ -14,6 +14,7 @@ using Koda.Core.Audio;
 using Koda.Core.Config;
 using Koda.Core.Diagnostics;
 using Koda.Core.Interfaces;
+using Koda.Core.Localization;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
 using Koda.Windows.Integration;
@@ -54,11 +55,14 @@ public partial class MainWindow : Window
         _noticeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _noticeTimer.Tick += (_, _) => { _noticeTimer.Stop(); NoticeBanner.Visibility = Visibility.Collapsed; };
 
+        KodaStrings.Apply(_controller.Config.Language);
         PopulateDropdowns();
         BindControllerEvents();
+        ApplyLocalization();
         LoadConfigIntoUi();
         SelectButton(G9N9NButton.Netflix);
         UpdateThemeUi(ThemeManager.CurrentTheme);
+        UpdateLanguageUi(KodaStrings.CurrentLanguage);
         RefreshStatusUi();
         RefreshLogTail();
     }
@@ -92,13 +96,13 @@ public partial class MainWindow : Window
     {
         HeaderBleDot.Fill = Res("OkBrush");
         HeaderRemoteText.Text = "Chromecast Remote";
-        HeaderMetaText.Text = "电量 86%";
+        HeaderMetaText.Text = "86%";
         HeaderRecordingPill.Visibility = Visibility.Collapsed;
         DotBle.Fill = Res("OkBrush");
         DotEtw.Fill = Res("OkBrush");
         DotAudio.Fill = Res("OkBrush");
         PhaseDot.Visibility = Visibility.Collapsed;
-        PhaseBadgeText.Text = "就绪";
+        PhaseBadgeText.Text = KodaStrings.T("就绪", "Ready");
         PhaseBadgeText.Foreground = Res("InkSecondary");
         LiveLevelTrack.Visibility = Visibility.Hidden;
         LiveLevelFill.Width = 0;
@@ -112,34 +116,34 @@ public partial class MainWindow : Window
             null,
             74,
             3,
-            "当前音量合适（估算峰值 74%）"));
-        DiagAudioText.Text = "VB-CABLE 就绪";
-        DiagEtwText.Text = "已就绪（4 ms 低延迟）";
-        DiagUsbText.Text = "虚拟键盘驱动就绪";
-        DiagFirmwareText.Text = "固件 26.5 · 电量 86%";
+            KodaStrings.T("当前音量合适（估算峰值 74%）", "Level looks good (est. peak 74%)")));
+        DiagAudioText.Text = KodaStrings.T("VB-CABLE 就绪", "VB-CABLE ready");
+        DiagEtwText.Text = KodaStrings.T("已就绪（4 ms 低延迟）", "Ready (4 ms low-latency)");
+        DiagUsbText.Text = KodaStrings.T("虚拟键盘驱动就绪", "Virtual keyboard ready");
+        DiagFirmwareText.Text = KodaStrings.T("固件 0.0.1 · 电量 86% (0x011B)", "FW 0.0.1 · Battery 86% (0x011B)");
         LogTailBox.Text =
-            "[23:18:02.114] [INFO] [BLE] Connected 'Chromecast Remote' (0x3991F5556026), frame=120B, ATVV=0x0100\n" +
+            "[23:18:02.114] [INFO] [BLE] Connected 'Chromecast Remote' (0x3991F5556026), frame=247B, ATVV=0x0100\n" +
+            "[23:18:02.152] [INFO] [BLE] Hardware info: mfr='zhuhai_jieli', fw='0.0.1', vid=0x18D1, pid=0x9450, ver=0x011B\n" +
             "[23:18:02.248] [INFO] [ETW] BthPort ETW receiver started (Koda_BthEtw_S1, flush=4ms)\n" +
             "[23:18:02.410] [INFO] [ETW] Bound G9N9N 0x3991F5556026 -> ACL 0x0040 (ATT 0x01)\n" +
-            "[23:18:02.502] [INFO] [UsbKeyboard] USB/IP virtual keyboard ready in 19ms\n" +
-            "[23:19:15.042] [INFO] [BLE] Voice streaming started (Button:Netflix, open=42ms)\n" +
-            "[23:19:21.310] [INFO] [BLE] Voice ended (Button:Netflix, open=42ms, close=68ms, pkts=312, peak=0.74, renewals=0, heal=False)";
+            "[23:19:15.042] [INFO] [BLE] Voice streaming started (Button:Netflix, open=16ms)\n" +
+            "[23:19:21.310] [INFO] [BLE] Voice ended (Button:Netflix, open=16ms, close=68ms, pkts=312, peak=0.74, rawPeak=0.23, renewals=0, heal=False)";
     }
 
     private void PopulateDropdowns()
     {
         var singleItems = ActionCatalog.All
             .Where(d => d.Kind != ActionKind.RepeatSingleClick)
-            .Select(d => new ActionItem(d.Kind, d.Label))
+            .Select(d => new ActionItem(d.Kind, d.LocalizedLabel))
             .ToList();
 
         var doubleItems = ActionCatalog.All
             .Where(d => d.Kind != ActionKind.RepeatSingleClick)
-            .Select(d => new ActionItem(d.Kind, d.Label))
+            .Select(d => new ActionItem(d.Kind, d.LocalizedLabel))
             .ToList();
 
         var longItems = ActionCatalog.All
-            .Select(d => new ActionItem(d.Kind, d.Label))
+            .Select(d => new ActionItem(d.Kind, d.LocalizedLabel))
             .ToList();
 
         ComboSingle.ItemsSource = singleItems;
@@ -148,30 +152,30 @@ public partial class MainWindow : Window
 
         ComboNativeVoiceMode.ItemsSource = new ChoiceItem<NativeVoiceMode>[]
         {
-            new(NativeVoiceMode.SmartToggle, "智能语音（按一下说话 / 按住说话）"),
-            new(NativeVoiceMode.HoldToTalk, "按住说话")
+            new(NativeVoiceMode.SmartToggle, KodaStrings.T("智能语音（按一下说话 / 按住说话）", "Smart Voice (Tap / Hold to Talk)")),
+            new(NativeVoiceMode.HoldToTalk, KodaStrings.T("按住说话", "Hold to Talk"))
         };
 
         ComboEngine.ItemsSource = new ChoiceItem<DictationEngine>[]
         {
-            new(DictationEngine.WeChatInput, "微信输入法"),
-            new(DictationEngine.DoubaoInput, "豆包输入法"),
-            new(DictationEngine.WindowsDictation, "Windows 语音输入"),
-            new(DictationEngine.Custom, "其他自定义软件")
+            new(DictationEngine.WeChatInput, KodaStrings.EngineName(DictationEngine.WeChatInput)),
+            new(DictationEngine.DoubaoInput, KodaStrings.EngineName(DictationEngine.DoubaoInput)),
+            new(DictationEngine.WindowsDictation, KodaStrings.EngineName(DictationEngine.WindowsDictation)),
+            new(DictationEngine.Custom, KodaStrings.EngineName(DictationEngine.Custom))
         };
 
         ComboTriggerStyle.ItemsSource = new ChoiceItem<DictationTriggerStyle>[]
         {
-            new(DictationTriggerStyle.ClickToToggle, "按一下开始、再按一下结束（微信输入法 / 系统语音输入）"),
-            new(DictationTriggerStyle.HoldToTalk, "录音期间持续按住快捷键（豆包输入法）")
+            new(DictationTriggerStyle.ClickToToggle, KodaStrings.T("按一下开始、再按一下结束（微信输入法 / 系统语音输入）", "Tap to Start / Stop (WeChat Input / Windows Voice Typing)")),
+            new(DictationTriggerStyle.HoldToTalk, KodaStrings.T("录音期间持续按住快捷键（豆包输入法）", "Hold Shortcut While Recording (Doubao Input)"))
         };
 
         ComboAutoStop.ItemsSource = new ChoiceItem<int>[]
         {
-            new(2, "2 分钟"),
-            new(5, "5 分钟"),
-            new(10, "10 分钟"),
-            new(0, "不限制时长")
+            new(2, KodaStrings.T("2 分钟", "2 min")),
+            new(5, KodaStrings.T("5 分钟", "5 min")),
+            new(10, KodaStrings.T("10 分钟", "10 min")),
+            new(0, KodaStrings.T("不限制时长", "Unlimited"))
         };
     }
 
@@ -180,6 +184,7 @@ public partial class MainWindow : Window
         RemoteCanvas.ButtonSelected += OnRemoteCanvasButtonSelected;
         StateChanged += OnWindowStateChanged;
         ThemeManager.ThemeChanged += OnThemeChanged;
+        KodaStrings.LanguageChanged += OnLanguageChanged;
 
         _controller.StateChanged += OnControllerStateChanged;
         _controller.ConnectionChanged += OnControllerConnectionChanged;
@@ -195,6 +200,7 @@ public partial class MainWindow : Window
         RemoteCanvas.ButtonSelected -= OnRemoteCanvasButtonSelected;
         StateChanged -= OnWindowStateChanged;
         ThemeManager.ThemeChanged -= OnThemeChanged;
+        KodaStrings.LanguageChanged -= OnLanguageChanged;
 
         _controller.StateChanged -= OnControllerStateChanged;
         _controller.ConnectionChanged -= OnControllerConnectionChanged;
@@ -210,7 +216,7 @@ public partial class MainWindow : Window
     {
         RefreshStatusUi();
         if (!connected && _controller.Link.ConnectionState == ConnectionState.Error && !string.IsNullOrWhiteSpace(detail))
-            ShowNotice($"遥控器连接故障：{detail}");
+            ShowNotice(KodaStrings.T($"遥控器连接故障：{detail}", $"Remote connection error: {detail}"));
     });
     private void OnControllerRemoteButtonActivity(G9N9NButton btn, bool down) => Dispatcher.BeginInvoke(() => RemoteCanvas.SetButtonPressed(btn, down));
     private void OnControllerAudioLevelChanged(float lvl) => Dispatcher.BeginInvoke(() =>
@@ -252,13 +258,152 @@ public partial class MainWindow : Window
         bool isLight = mode == AppThemeMode.Light;
         IconSun.Visibility = isLight ? Visibility.Collapsed : Visibility.Visible;
         IconMoon.Visibility = isLight ? Visibility.Visible : Visibility.Collapsed;
-        BtnThemeToggle.ToolTip = isLight ? "切换为深色主题" : "切换为浅色主题";
+        BtnThemeToggle.ToolTip = isLight
+            ? KodaStrings.T("切换为深色主题", "Switch to Dark theme")
+            : KodaStrings.T("切换为浅色主题", "Switch to Light theme");
 
         bool prev = _suppressUiEvents;
         _suppressUiEvents = true;
         RadioThemeDark.IsChecked = !isLight;
         RadioThemeLight.IsChecked = isLight;
         _suppressUiEvents = prev;
+    }
+
+    private void UpdateLanguageUi(AppLanguage language)
+    {
+        bool prev = _suppressUiEvents;
+        _suppressUiEvents = true;
+        RadioLangZh.IsChecked = language == AppLanguage.ZhCn;
+        RadioLangEn.IsChecked = language == AppLanguage.EnUs;
+        _suppressUiEvents = prev;
+    }
+
+    private void OnLanguageChanged(AppLanguage language)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            UpdateLanguageUi(language);
+            ApplyLocalization();
+            if (_mockPreviewMode) ApplyMockPreviewVisuals();
+            else RefreshStatusUi();
+        });
+    }
+
+    private void OnLanguageRadioChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        var next = RadioLangEn.IsChecked == true ? AppLanguage.EnUs : AppLanguage.ZhCn;
+        _controller.ConfigStore.Update(c => c.Language = next);
+        KodaStrings.Apply(next);
+    }
+
+    public void ApplyLocalization()
+    {
+        // Header & Chrome
+        TabRemote.Content = KodaStrings.T("遥控器", "Remote");
+        TabVoice.Content = KodaStrings.T("语音", "Voice");
+        TabDiag.Content = KodaStrings.T("设置", "Settings");
+        HeaderRecordingPill.ToolTip = KodaStrings.T("正在采集遥控器语音", "Streaming audio from remote microphone");
+        BtnMinimize.ToolTip = KodaStrings.T("最小化", "Minimize");
+        BtnDismissNotice.ToolTip = KodaStrings.T("关闭提示", "Dismiss");
+        UpdateThemeUi(ThemeManager.CurrentTheme);
+        UpdateCloseButtonTooltip(_controller.Config.MinimizeToTrayOnClose);
+
+        // Left Telemetry Strip
+        BtnReconnect.Content = KodaStrings.T("重连", "Reconnect");
+        LblSubBle.Text = KodaStrings.T("蓝牙连接", "BLE Link");
+        LblSubEtw.Text = KodaStrings.T("按键监听", "Key Hook");
+        LblSubAudio.Text = KodaStrings.T("虚拟麦克风", "Virtual Mic");
+        StatusBlePanel.ToolTip = KodaStrings.T("遥控器蓝牙连接状态（绿=已连接，黄=连接中，灰=未连接，红=异常）", "BLE remote connection status (green=connected, yellow=connecting, gray=idle, red=error)");
+        StatusEtwPanel.ToolTip = KodaStrings.T("遥控器按键捕获通道状态（4 ms 低延迟监听）", "ETW BLE HID packet capture status (4 ms low-latency)");
+        StatusAudioPanel.ToolTip = KodaStrings.T("VB-CABLE 虚拟麦克风通道状态", "VB-CABLE virtual microphone audio path status");
+
+        // View 1: Remote Mapping
+        LblRemoteSection.Text = KodaStrings.T("按键映射", "BUTTON MAPPING");
+        LblEnableMapping.Text = KodaStrings.T("启用按键映射", "Enable Mapping");
+        MappingTogglePanel.ToolTip = KodaStrings.T("关闭后暂时停用所有自定义按键映射（不影响遥控器自带语音键）", "Temporarily pause custom button mappings (hardware Assistant key still works)");
+        LblAssistantTitle.Text = KodaStrings.T("遥控器自带语音键", "Built-in Assistant Key");
+        LblAssistantDesc.Text = KodaStrings.T(
+            "这颗键由遥控器硬件直接唤起麦克风，不能改成其他普通按键；可以在下方选择它的录音方式：",
+            "This key triggers the remote microphone in hardware and cannot be remapped to ordinary shortcuts. Choose its voice mode below:");
+        LblTriggerSingle.Text = KodaStrings.T("单击", "Single Click");
+        LblTriggerSingleSub.Text = KodaStrings.T("Single", "TAP");
+        LblTriggerDouble.Text = KodaStrings.T("双击", "Double Click");
+        LblTriggerDoubleSub.Text = KodaStrings.T("Double", "DOUBLE");
+        LblTriggerLong.Text = KodaStrings.T("长按", "Long Press");
+        LblTriggerLongSub.Text = KodaStrings.T("Hold", "HOLD");
+        BtnResetBindings.Content = KodaStrings.T("恢复默认", "Reset Defaults");
+
+        // View 2: Voice Settings
+        LblVoiceSection.Text = KodaStrings.T("语音输入设置", "VOICE & DICTATION");
+        LblVoiceTitle.Text = KodaStrings.T("语音输入", "Voice Input");
+        LblVoiceEngine.Text = KodaStrings.T("语音输入法", "Dictation App");
+        LblVoiceShortcut.Text = KodaStrings.T("输入法快捷键", "App Shortcut");
+        TextBoxAssist.SetPlaceholder(BoxDictationShortcut, KodaStrings.T(
+            "点击此处按住组合键（如 Ctrl+Shift+Win）松手录入，Backspace 清空",
+            "Click and press shortcut (e.g. Win+H), Backspace to clear"));
+        BoxDictationShortcut.ToolTip = KodaStrings.T(
+            "点击输入框，按住输入法的语音快捷键（如 Ctrl+Shift+Win）松手即可录入，按 Backspace 清空",
+            "Click here, hold your dictation app shortcut (e.g. Win+H), then release; press Backspace to clear");
+        LblVoiceTriggerStyle.Text = KodaStrings.T("输入法唤起方式", "App Trigger Mode");
+        LblVoiceTriggerStyle.ToolTip = KodaStrings.T("对应电脑端输入法自身的快捷键规则，不影响遥控器手势", "Matches how your desktop dictation app responds to its hotkey");
+        LblVoiceTriggerHint.Text = KodaStrings.T(
+            "提示：以上是电脑端输入法软件本身的快捷键规则（微信输入法为按一下开/关），不影响遥控器手势；遥控器始终同时支持按一下说话与按住说话。",
+            "Note: This matches your desktop dictation app's hotkey style. Your remote always supports both tap-to-talk and hold-to-talk.");
+        LblMicGain.Text = KodaStrings.T("麦克风增益", "Mic Gain");
+        LblMicGain.ToolTip = KodaStrings.T("调整麦克风放大倍数，内置防爆音保护；录音后会自动给出建议值", "Adjust microphone gain with built-in soft peak limiting and automatic level advice");
+        LblHoldThreshold.Text = KodaStrings.T("长按判定时长", "Hold Threshold");
+        LblHoldThreshold.ToolTip = KodaStrings.T("按住超过该时长视为「按住说话」（松手即停），短于该时长视为「按一下说话」（再按一下停止）", "Presses longer than this act as hold-to-talk; shorter taps toggle recording");
+        LblAutoStop.Text = KodaStrings.T("单次最长录音", "Max Recording");
+        LblSilentHealTitle.Text = KodaStrings.T("无声异常自动恢复", "Auto-Recover Silent Stream");
+        LblSilentHealDesc.Text = KodaStrings.T(
+            "开始录音后若收不到声音或虚拟麦克风被静音，自动重新激活麦克风，不打断当前语音输入",
+            "Automatically re-triggers the mic and unmutes VB-CABLE if audio starts silent, without interrupting dictation");
+
+        // View 3: Diagnostics & System
+        LblDiagSection.Text = KodaStrings.T("设备状态与系统设置", "DIAGNOSTICS & PREFERENCES");
+        LblDiagTitle.Text = KodaStrings.T("状态与设置", "Status & Settings");
+        BtnRecheck.Content = KodaStrings.T("重新检测", "Recheck");
+        BtnOpenLogs.Content = KodaStrings.T("打开日志目录", "Open Logs");
+        LblMetricOpen.Text = KodaStrings.T("开麦耗时", "MIC OPEN");
+        TileOpenMs.ToolTip = KodaStrings.T("最近一次按下语音键到麦克风就绪的耗时", "Time from button press to remote microphone ready");
+        LblMetricClose.Text = KodaStrings.T("结束耗时", "MIC CLOSE");
+        TileCloseMs.ToolTip = KodaStrings.T("最近一次停止录音到音频发送完毕的耗时", "Time from stop trigger to final audio drain");
+        LblMetricPeak.Text = KodaStrings.T("最大音量", "PEAK LEVEL");
+        TilePeak.ToolTip = KodaStrings.T("最近一次录音检测到的最高音量百分比", "Peak audio level recorded during the last voice session");
+        LblMetricHeals.Text = KodaStrings.T("自动恢复", "SELF-HEALS");
+        TileHeals.ToolTip = KodaStrings.T("本次运行中自动修复无声异常的次数", "Automatic silent-stream recoveries during this run");
+        LblDiagAudio.Text = KodaStrings.T("虚拟麦克风 (VB-CABLE)", "Virtual Mic (VB-CABLE)");
+        LblDiagEtw.Text = KodaStrings.T("按键监听通道", "Key Capture (ETW)");
+        LblDiagUsb.Text = KodaStrings.T("快捷键发送通道", "Shortcut Injector");
+        LblDiagRemote.Text = KodaStrings.T("遥控器信息", "Remote Info");
+        LblPrefTheme.Text = KodaStrings.T("界面外观", "Appearance");
+        RadioThemeDark.Content = KodaStrings.T("深色", "Dark");
+        RadioThemeLight.Content = KodaStrings.T("浅色", "Light");
+        LblPrefLang.Text = KodaStrings.T("界面语言", "Language");
+        LblPrefStartup.Text = KodaStrings.T("开机自动启动（静默驻留托盘）", "Launch at Windows Startup (Tray)");
+        LblPrefTrayClose.Text = KodaStrings.T("关闭主窗口时最小化到托盘", "Minimize to Tray on Close");
+        LblLogTitle.Text = KodaStrings.T("运行日志", "LIVE LOG");
+
+        // Refresh dropdown item labels & re-select current values cleanly
+        bool prev = _suppressUiEvents;
+        _suppressUiEvents = true;
+        try
+        {
+            PopulateDropdowns();
+            var cfg = _controller.Config;
+            SelectChoice(ComboNativeVoiceMode, cfg.Voice.NativeVoiceMode);
+            SelectChoice(ComboEngine, cfg.Voice.Engine);
+            SelectChoice(ComboTriggerStyle, cfg.Voice.TriggerStyle);
+            SelectChoice(ComboAutoStop, cfg.Voice.AutoStopMinutes);
+            SelectButton(RemoteCanvas.SelectedButton);
+            RemoteCanvas.UpdateFromConfig(cfg);
+            RefreshGainAdviceUi();
+        }
+        finally
+        {
+            _suppressUiEvents = prev;
+        }
     }
 
     private void LoadConfigIntoUi()
@@ -347,22 +492,22 @@ public partial class MainWindow : Window
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Shortcut ?? string.Empty;
                 box.Tag = "shortcut";
-                TextBoxAssist.SetPlaceholder(box, "点击后按下组合键，如 Ctrl+Shift+K（Backspace 清空）");
-                box.ToolTip = "点击此处后直接按下组合键，例如 Ctrl+Shift+K（按 Backspace 清空）";
+                TextBoxAssist.SetPlaceholder(box, KodaStrings.T("点击后按下组合键，如 Ctrl+Shift+K（Backspace 清空）", "Click and press shortcut, e.g. Ctrl+Shift+K (Backspace to clear)"));
+                box.ToolTip = KodaStrings.T("点击此处后直接按下组合键，例如 Ctrl+Shift+K（按 Backspace 清空）", "Click here and press a shortcut chord, e.g. Ctrl+Shift+K (Backspace to clear)");
                 break;
             case ActionKind.TextSnippet:
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Text ?? string.Empty;
                 box.Tag = "text";
-                TextBoxAssist.SetPlaceholder(box, "输入按下后要自动键入的文本…");
-                box.ToolTip = "输入要自动键入的文本内容";
+                TextBoxAssist.SetPlaceholder(box, KodaStrings.T("输入按下后要自动键入的文本…", "Enter text to type when triggered…"));
+                box.ToolTip = KodaStrings.T("输入要自动键入的文本内容", "Text to insert automatically");
                 break;
             case ActionKind.OpenUrl:
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Url ?? string.Empty;
                 box.Tag = "url";
-                TextBoxAssist.SetPlaceholder(box, "输入 https:// 开头的网址…");
-                box.ToolTip = "输入 https:// 开头的网址";
+                TextBoxAssist.SetPlaceholder(box, KodaStrings.T("输入 https:// 开头的网址…", "Enter URL starting with https://…"));
+                box.ToolTip = KodaStrings.T("输入 https:// 开头的网址", "URL starting with https://");
                 break;
             default:
                 box.Visibility = Visibility.Collapsed;
@@ -583,7 +728,7 @@ public partial class MainWindow : Window
         _controller.ResetBindingsToDefault();
         RemoteCanvas.UpdateFromConfig(_controller.Config);
         SelectButton(RemoteCanvas.SelectedButton);
-        ShowNotice("已恢复默认按键映射");
+        ShowNotice(KodaStrings.T("已恢复默认按键映射", "Button mappings reset to defaults"));
     }
 
     private void OnVoiceSettingChanged(object sender, SelectionChangedEventArgs e)
@@ -642,7 +787,8 @@ public partial class MainWindow : Window
     {
         if (_pendingRecommendedGainDb is not double targetDb) return;
         SliderGain.Value = Math.Clamp(Math.Round(targetDb), SliderGain.Minimum, SliderGain.Maximum);
-        ShowNotice($"已将麦克风增益调整为 {FormatGain(SliderGain.Value)}");
+        string formatted = FormatGain(SliderGain.Value);
+        ShowNotice(KodaStrings.T($"已将麦克风增益调整为 {formatted}", $"Microphone gain set to {formatted}"));
     }
 
     private void RefreshGainAdviceUi()
@@ -651,12 +797,12 @@ public partial class MainWindow : Window
         ApplyGainAdviceVisual(_controller.CurrentGainAdvice);
     }
 
-    private void ApplyGainAdviceVisual(GainAdvice advice)
+    internal void ApplyGainAdviceVisual(GainAdvice advice)
     {
         if (TextGainAdvice == null || GainAdviceDot == null || BtnApplyGainAdvice == null) return;
 
         _pendingRecommendedGainDb = advice.RecommendedDb;
-        TextGainAdvice.Text = advice.Summary;
+        TextGainAdvice.Text = KodaStrings.FormatGainAdvice(advice);
 
         switch (advice.Kind)
         {
@@ -677,7 +823,7 @@ public partial class MainWindow : Window
 
         if (advice.RecommendedDb is double recDb)
         {
-            BtnApplyGainAdvice.Content = $"应用 {FormatGain(recDb)}";
+            BtnApplyGainAdvice.Content = KodaStrings.T($"应用 {FormatGain(recDb)}", $"Apply {FormatGain(recDb)}");
             BtnApplyGainAdvice.Visibility = Visibility.Visible;
         }
         else
@@ -729,7 +875,9 @@ public partial class MainWindow : Window
     private void UpdateCloseButtonTooltip(bool minimizeToTray)
     {
         if (BtnClose != null)
-            BtnClose.ToolTip = minimizeToTray ? "隐藏到托盘" : "退出 Koda";
+            BtnClose.ToolTip = minimizeToTray
+                ? KodaStrings.T("隐藏到托盘", "Hide to tray")
+                : KodaStrings.T("退出 Koda", "Exit Koda");
     }
 
     private void OnTabChanged(object sender, RoutedEventArgs e)
@@ -768,10 +916,10 @@ public partial class MainWindow : Window
         HeaderRecordingPill.Visibility = recording || draining ? Visibility.Visible : Visibility.Collapsed;
         HeaderRecordingText.Text = phase switch
         {
-            VoicePhase.Opening => "开麦中…",
-            VoicePhase.Streaming => "录音中",
-            VoicePhase.Draining => "收尾中…",
-            _ => "录音中"
+            VoicePhase.Opening => KodaStrings.T("开麦中…", "Opening…"),
+            VoicePhase.Streaming => KodaStrings.T("录音中", "Live"),
+            VoicePhase.Draining => KodaStrings.T("收尾中…", "Ending…"),
+            _ => KodaStrings.T("录音中", "Live")
         };
 
         PhaseBadgeText.Text = FormatPhaseLabel(phase, connected, _controller.Link.ConnectionState);
@@ -784,16 +932,16 @@ public partial class MainWindow : Window
 
     private static string FormatPhaseLabel(VoicePhase phase, bool isReady, ConnectionState connState) => phase switch
     {
-        VoicePhase.Opening => "正在开麦…",
-        VoicePhase.Streaming => "正在录音",
-        VoicePhase.Draining => "收尾中…",
+        VoicePhase.Opening => KodaStrings.T("正在开麦…", "Opening mic…"),
+        VoicePhase.Streaming => KodaStrings.T("正在录音", "Recording"),
+        VoicePhase.Draining => KodaStrings.T("收尾中…", "Finishing…"),
         _ => isReady
-            ? "就绪"
+            ? KodaStrings.T("就绪", "Ready")
             : connState switch
             {
-                ConnectionState.Connecting => "正在连接…",
-                ConnectionState.Error => "连接故障",
-                _ => "未连接"
+                ConnectionState.Connecting => KodaStrings.T("正在连接…", "Connecting…"),
+                ConnectionState.Error => KodaStrings.T("连接故障", "Link error"),
+                _ => KodaStrings.T("未连接", "Disconnected")
             }
     };
 
@@ -820,26 +968,28 @@ public partial class MainWindow : Window
         {
             HeaderRemoteText.Text = _controller.Link.ConnectedName;
             HeaderMetaText.Text = _controller.Link.BatteryPercent >= 0
-                ? $"电量 {_controller.Link.BatteryPercent}%"
+                ? $"{_controller.Link.BatteryPercent}%"
                 : string.Empty;
-            var tipParts = new List<string> { $"遥控器已连接 · {_controller.Link.ConnectedName}" };
+            var tipParts = new List<string> { KodaStrings.T($"遥控器已连接 · {_controller.Link.ConnectedName}", $"Connected · {_controller.Link.ConnectedName}") };
+            if (_controller.Link.BatteryPercent >= 0)
+                tipParts.Add(KodaStrings.T($"电量 {_controller.Link.BatteryPercent}%", $"Battery {_controller.Link.BatteryPercent}%"));
             if (!string.IsNullOrWhiteSpace(_controller.Link.FirmwareRevision))
-                tipParts.Add($"固件 {_controller.Link.FirmwareRevision}");
+                tipParts.Add(KodaStrings.T($"固件 {_controller.Link.FirmwareRevision}", $"FW {_controller.Link.FirmwareRevision}"));
             if (_controller.Link.ProductVersion is ushort pv)
-                tipParts.Add($"硬件 0x{pv:X4}");
+                tipParts.Add(KodaStrings.T($"硬件 0x{pv:X4}", $"REV 0x{pv:X4}"));
             HeaderStatusPill.ToolTip = string.Join(" · ", tipParts);
         }
         else
         {
             HeaderRemoteText.Text = connState switch
             {
-                ConnectionState.Connecting => "正在连接遥控器…",
-                ConnectionState.Error => "遥控器连接故障",
-                _ => "未连接遥控器"
+                ConnectionState.Connecting => KodaStrings.T("正在连接遥控器…", "Connecting…"),
+                ConnectionState.Error => KodaStrings.T("遥控器连接故障", "Connection error"),
+                _ => KodaStrings.T("未连接遥控器", "Remote disconnected")
             };
             HeaderMetaText.Text = string.Empty;
             HeaderStatusPill.ToolTip = string.IsNullOrWhiteSpace(_controller.Link.ConnectionDetail)
-                ? "遥控器未连接，请按遥控器任意键唤醒或点击重连"
+                ? KodaStrings.T("遥控器未连接，请按遥控器任意键唤醒或点击重连", "Remote disconnected — press any remote button to wake or click Reconnect")
                 : _controller.Link.ConnectionDetail;
         }
 
@@ -871,18 +1021,26 @@ public partial class MainWindow : Window
         MetricHeals.Text = _controller.SilentHealCount.ToString();
         RefreshGainAdviceUi();
 
-        DiagAudioText.Text = _controller.AudioHealthDetail;
-        DiagAudioText.ToolTip = _controller.AudioHealthDetail;
+        string localizedAudioDetail = KodaStrings.FormatAudioHealth(_controller.AudioHealth, _controller.AudioHealthDetail);
+        DiagAudioText.Text = localizedAudioDetail;
+        DiagAudioText.ToolTip = localizedAudioDetail;
         DiagEtwText.Text = _controller.IsEtwBound
-            ? "已就绪（4 ms 低延迟）"
-            : (_controller.IsEtwRunning ? "已启动，等待遥控器响应" : "未启动");
+            ? KodaStrings.T("已就绪（4 ms 低延迟）", "Ready (4 ms low-latency)")
+            : (_controller.IsEtwRunning
+                ? KodaStrings.T("已启动，等待遥控器响应", "Running, waiting for remote")
+                : KodaStrings.T("未启动", "Stopped"));
         DiagEtwText.ToolTip = DiagEtwText.Text;
-        DiagUsbText.Text = _controller.IsUsbKeyboardReady ? "虚拟键盘驱动就绪" : "系统按键模式";
+        DiagUsbText.Text = _controller.IsUsbKeyboardReady
+            ? KodaStrings.T("虚拟键盘驱动就绪", "Virtual keyboard ready")
+            : KodaStrings.T("系统按键模式", "System SendInput fallback");
+        string batText = _controller.Link.BatteryPercent >= 0 ? $"{_controller.Link.BatteryPercent}%" : "-";
         DiagFirmwareText.Text = connected
-            ? $"固件 {_controller.Link.FirmwareRevision ?? "-"} · 电量 {(_controller.Link.BatteryPercent >= 0 ? $"{_controller.Link.BatteryPercent}%" : "-")}"
-            : _controller.Link.ConnectionDetail;
+            ? KodaStrings.T(
+                $"固件 {_controller.Link.FirmwareRevision ?? "-"} · 电量 {batText}",
+                $"FW {_controller.Link.FirmwareRevision ?? "-"} · Battery {batText}")
+            : KodaStrings.T("等待连接", "Waiting for remote");
         DiagFirmwareText.ToolTip = connected && _controller.Link.ProductVersion is ushort ver
-            ? $"{DiagFirmwareText.Text}（硬件 0x{ver:X4}）"
+            ? KodaStrings.T($"{DiagFirmwareText.Text}（硬件 0x{ver:X4}）", $"{DiagFirmwareText.Text} (REV 0x{ver:X4})")
             : DiagFirmwareText.Text;
     }
 
@@ -910,12 +1068,18 @@ public partial class MainWindow : Window
         else LogTailBox.ScrollToVerticalOffset(prevOffset);
     }
 
-    private void ShowNotice(string message)
+    internal void ShowNotice(string message)
     {
         NoticeText.Text = message;
         NoticeBanner.Visibility = Visibility.Visible;
         _noticeTimer.Stop();
         _noticeTimer.Start();
+    }
+
+    private void OnDismissNoticeClick(object sender, RoutedEventArgs e)
+    {
+        _noticeTimer.Stop();
+        NoticeBanner.Visibility = Visibility.Collapsed;
     }
 
     private async void OnReconnectClick(object sender, RoutedEventArgs e)
@@ -930,8 +1094,14 @@ public partial class MainWindow : Window
         _controller.RefreshAudioHealth();
         if (!_controller.Link.IsReady)
             await _controller.ReconnectNowAsync();
+        else
+            await _controller.Link.RefreshBatteryAsync();
         RefreshStatusUi();
-        ShowNotice($"检测完成：{_controller.AudioHealthDetail} · {(_controller.Link.IsReady ? "遥控器已连接" : "遥控器未连接")}");
+        string audioStatus = KodaStrings.FormatAudioHealth(_controller.AudioHealth, _controller.AudioHealthDetail);
+        string linkStatus = _controller.Link.IsReady
+            ? KodaStrings.T("遥控器已连接", "Remote connected")
+            : KodaStrings.T("遥控器未连接", "Remote disconnected");
+        ShowNotice(KodaStrings.T($"检测完成：{audioStatus} · {linkStatus}", $"Check complete: {audioStatus} · {linkStatus}"));
     }
 
     private void OnOpenLogFolderClick(object sender, RoutedEventArgs e)

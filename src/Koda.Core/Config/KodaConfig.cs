@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Koda.Core.Diagnostics;
@@ -10,6 +11,12 @@ public enum AppThemeMode
 {
     Dark,
     Light
+}
+
+public enum AppLanguage
+{
+    ZhCn,
+    EnUs
 }
 
 public enum DictationEngine
@@ -60,8 +67,14 @@ public sealed class RemoteRecord
 
 public sealed class KodaConfig
 {
+    public static AppLanguage DefaultLanguage() =>
+        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase)
+            ? AppLanguage.ZhCn
+            : AppLanguage.EnUs;
+
     public int SchemaVersion { get; set; } = 1;
     public AppThemeMode Theme { get; set; } = AppThemeMode.Dark;
+    public AppLanguage Language { get; set; } = DefaultLanguage();
     public bool CustomMappingEnabled { get; set; } = true;
     public bool LaunchAtStartup { get; set; }
     public bool MinimizeToTrayOnClose { get; set; } = true;
