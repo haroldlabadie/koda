@@ -58,6 +58,7 @@ public sealed class KodaController : IDisposable
     private readonly VoiceKeyGuard _keyGuard;
     private readonly Dispatcher _dispatcher;
     private readonly GestureEngine _gestures;
+    private readonly GainAdvisor _gainAdvisor = new();
     private readonly SemaphoreSlim _connectWake = new(0, 1);
 
     private readonly object _fastLock = new();
@@ -90,6 +91,7 @@ public sealed class KodaController : IDisposable
     public AudioHealthState AudioHealth { get; private set; } = AudioHealthState.Ready;
     public string AudioHealthDetail { get; private set; } = "检测中…";
     public VoiceSessionTelemetry? LastTelemetry { get; private set; }
+    public GainAdvice CurrentGainAdvice => _gainAdvisor.Evaluate(Config.Voice.GainDb);
     public int SilentHealCount { get; private set; }
     public int TotalSessionCount { get; private set; }
     public bool IsMappingPausedForCapture
@@ -161,11 +163,6 @@ public sealed class KodaController : IDisposable
             _bleWatcher.BluetoothRadioRestored += OnBleWatcherRadioRestored;
         }
 
-        if (_audioSink is VbCableAudioSink cableSink)
-        {
-            cableSink.DefaultPlaybackRoutedToCable += OnDefaultPlaybackRoutedToCable;
-        }
-
         _configStore.Saved += ApplyConfigToServices;
     }
 
@@ -200,21 +197,8 @@ public sealed class KodaController : IDisposable
     {
         AudioHealth = _audioSink.ProbeHealth(out string detail);
         AudioHealthDetail = detail;
-        if (AudioHealth == AudioHealthState.Ready &&
-            _audioSink is VbCableAudioSink cableSink &&
-            cableSink.IsDefaultPlaybackRoutedToCable(out string? cableName) &&
-            cableName != null)
-        {
-            KodaLog.Warn("AudioSink", $"Windows default playback endpoint is currently virtual cable: {cableName}");
-            OnDefaultPlaybackRoutedToCable(cableName);
-        }
         StateChanged?.Invoke();
         return AudioHealth;
-    }
-
-    private void OnDefaultPlaybackRoutedToCable(string deviceName)
-    {
-        NoticeRaised?.Invoke("系统默认播放设备当前是 CABLE Input，电脑可能无声，请在右下角音量设置中切回扬声器");
     }
 
     public async Task<IReadOnlyList<DiscoveredRemote>> ScanPairedRemotesAsync(CancellationToken ct = default) =>
@@ -551,6 +535,7 @@ public sealed class KodaController : IDisposable
             LastTelemetry = telemetry;
             TotalSessionCount++;
             if (telemetry.HadSilenceWarning) SilentHealCount++;
+            _gainAdvisor.RecordSession(telemetry);
             SessionCompleted?.Invoke(telemetry);
         }
         StateChanged?.Invoke();
@@ -956,8 +941,6 @@ public sealed class KodaController : IDisposable
         _etw.Dispose();
         _link.Dispose();
         _keyInjector.Dispose();
-        if (_audioSink is VbCableAudioSink cableSink)
-            cableSink.DefaultPlaybackRoutedToCable -= OnDefaultPlaybackRoutedToCable;
         _audioSink.Dispose();
     }
 }

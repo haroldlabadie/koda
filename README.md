@@ -23,8 +23,8 @@ Generic Bluetooth remote utilities carry heavy multi-device abstraction and poor
 
 - **Low-Latency ATVV 16 kHz Voice Pipeline**
   - Direct WinRT BLE GATT ATVV transport with concurrent WASAPI startup.
-  - 3-tap causal binomial FIR de-stepping filter, real-time dB gain, and RMS/peak metering.
-  - Proactive 54 s microphone window renewal across the G9N9N `0x011B` ~60 s firmware cutoff.
+  - 3-tap causal binomial FIR de-stepping filter, real-time dB gain with transparent soft-knee peak limiting, and session-based gain recommendation.
+  - Speech-pause-aware proactive microphone window renewal across the G9N9N `0x011B` ~60 s firmware cutoff.
   - Physical Assistant button SmartToggle with `0x011B` delayed-tap compensation and low-level F5 bleed suppression.
 - **Silent-Stream Self-Heal ("Volume Too Low" Defense)**
   - Enforces unmuted 100% volume on the VB-CABLE render endpoint and audio session before every recording, rebuilding stale WASAPI clients automatically.
@@ -55,12 +55,9 @@ Generic Bluetooth remote utilities carry heavy multi-device abstraction and poor
 
 ## Download & Install
 
-Grab the latest build from [GitHub Releases](https://github.com/haroldlabadie/koda/releases):
+Download `Koda-Setup-<version>-win-x64.exe` from [GitHub Releases](https://github.com/haroldlabadie/koda/releases) and run the installer. It installs Koda to `Program Files\Koda`, adds Start Menu (and optional Desktop) shortcuts, supports in-place upgrades, and registers a standard Windows uninstaller.
 
-- **Installer (recommended)**: `Koda-Setup-<version>-win-x64.exe` — installs to `Program Files\Koda`, adds Start Menu / optional Desktop shortcuts, handles in-place upgrades, and registers a clean Windows uninstaller.
-- **Portable**: `Koda-<version>-win-x64-portable.exe` — single self-contained executable with no installation required.
-
-> Pre-built Release binaries are published **self-contained** — no separate .NET Runtime installation is required.
+> The installer bundles a self-contained single-file binary — no separate .NET Runtime installation is required.
 
 ## Quick Start
 
@@ -87,7 +84,7 @@ dotnet test Koda.slnx
 .\scripts\publish.ps1 -BuildInstaller
 ```
 
-Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers `.github/workflows/release.yml`, which automatically runs tests and publishes both `Koda-Setup-<version>-win-x64.exe` and `Koda-<version>-win-x64-portable.exe` with `SHA256SUMS.txt` to GitHub Releases.
+Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers `.github/workflows/release.yml`, which automatically runs tests and publishes `Koda-Setup-<version>-win-x64.exe` along with `SHA256SUMS.txt` to GitHub Releases.
 
 ## Project Structure
 
@@ -104,7 +101,7 @@ scripts/
 └── publish.ps1
 .github/workflows/
 ├── ci.yml          # Automated build & unit test CI on main/PRs
-└── release.yml     # Tagged GitHub Release pipeline (installer + portable exe + SHA256SUMS)
+└── release.yml     # Tagged GitHub Release pipeline (Windows installer + SHA256SUMS)
 ```
 
 ## Third-Party Notices

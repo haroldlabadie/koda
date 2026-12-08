@@ -284,10 +284,24 @@ public partial class App : Application
             Assert(win.ToggleMapping.IsChecked == true, "ToggleMapping must re-sync when updated externally (e.g. Tray)");
             Assert(win.PanelButtonEditor.Opacity > 0.9, "Editor card opacity must restore when mapping re-enabled");
 
-            // 7. Verify Sliders & Voice tab settings (including ShortcutRecorder sequential modifier capture)
+            // 7. Verify Sliders & Voice tab settings (including GainAdvisor inline advice & one-click apply)
             win.TabVoice.IsChecked = true;
             FlushDispatcher();
             Assert(win.FindName("ToggleVoiceHud") == null, "Removed Voice HUD toggle must not exist");
+            Assert(win.BtnApplyGainAdvice.Visibility == Visibility.Collapsed, "Gain apply button should stay hidden before any recorded session");
+            win.SliderGain.Value = 10;
+            FlushDispatcher();
+            link.EmitVoiceEndedForTest(new VoiceSessionTelemetry(
+                DateTime.Now, 24, 65, 5000, 300, 1.0f, 0, "Button:Netflix", false, RawSpeechPeak: 0.42f));
+            FlushDispatcher();
+            Assert(win.BtnApplyGainAdvice.Visibility == Visibility.Visible, "Gain apply button must appear when recent session clipped");
+            Assert(win.BtnApplyGainAdvice.Content?.ToString() == "应用 +5 dB", $"Expected '+5 dB' gain recommendation, got '{win.BtnApplyGainAdvice.Content}'");
+            win.BtnApplyGainAdvice.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            FlushDispatcher();
+            Assert(Math.Abs(ctrl.Config.Voice.GainDb - 5) < 0.01 && win.LabelGainValue.Text == "+5 dB", "Clicking Apply gain advice must persist recommended gain");
+            Assert(win.BtnApplyGainAdvice.Visibility == Visibility.Collapsed, "Gain apply button should hide once recommended gain is applied");
+            Assert(win.TextGainAdvice.Text.Contains("合适"), $"Expected optimal gain message after apply, got '{win.TextGainAdvice.Text}'");
+
             win.SliderGain.Value = 16;
             win.SliderHoldMs.Value = 700;
             FlushDispatcher();
@@ -500,9 +514,10 @@ public partial class App : Application
         public event Action<VoicePhase>? PhaseChanged { add { } remove { } }
         public event Action<float>? AudioLevelChanged { add { } remove { } }
         public event Action? VoiceStarted { add { } remove { } }
-        public event Action<VoiceSessionTelemetry?>? VoiceEnded { add { } remove { } }
+        public event Action<VoiceSessionTelemetry?>? VoiceEnded;
         public event Action<string>? DiagnosticNotice { add { } remove { } }
         public event Action? DeviceInfoUpdated { add { } remove { } }
+        public void EmitVoiceEndedForTest(VoiceSessionTelemetry telemetry) => VoiceEnded?.Invoke(telemetry);
         public Task<IReadOnlyList<Koda.Core.Interfaces.DiscoveredRemote>> FindPairedRemotesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Koda.Core.Interfaces.DiscoveredRemote>>([]);
         public Task<bool> ConnectAsync(ulong bluetoothAddress, CancellationToken ct = default) => Task.FromResult(true);
         public Task DisconnectAsync() => Task.CompletedTask;

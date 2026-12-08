@@ -20,7 +20,7 @@ namespace Koda.Windows.Bluetooth;
 /// Built specifically for the 0x011B Zhuhai Jieli firmware quirks:
 /// - Immediate MIC_OPEN write inside the ~15 ms post-HID radio wake window
 /// - Concurrent WASAPI playback start + immediate endpoint volume/mute guard
-/// - 54-second proactive audio window renewal across the ~60 s firmware cutoff
+/// - Speech-pause-aware proactive audio window renewal across the ~60 s firmware cutoff
 /// - Native Assistant button SmartToggle &amp; 0x011B delayed-tap / fast hold-to-talk release
 /// - Silent-stream watchdog &amp; automatic in-session mic recovery ("音量过小" defense)
 /// </summary>
@@ -35,9 +35,10 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private static readonly Guid PnpIdUuid = new("00002A50-0000-1000-8000-00805F9B34FB");
 
     private const ushort ZhuhaiJieli011B = 0x011B;
-    private const long RenewalWindowMs = 54_000;
     private const long RenewalTimeoutMs = 3_000;
+    private const int RenewalStopAckTimeoutMs = 150;
     private const int RenewalGapMs = 24;
+    private const int WatchdogIntervalMs = 100;
     private const int KeepAliveIntervalMs = 8_000;
     private const int MaxConsecutiveExtendFailures = 2;
     private const long HoldReleaseSilenceMs = 240;
@@ -67,10 +68,12 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private readonly AudioProcessor _processor = new();
     private readonly AtvvFrameAccumulator _accumulator = new();
     private readonly NativeSmartToggleState _nativeToggle = new();
+    private readonly VoiceRenewalPolicy _renewalPolicy = new();
     private readonly Channel<AudioWork> _audioChannel = Channel.CreateBounded<AudioWork>(
         new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
     private readonly Task _audioWorker;
     private readonly object _lock = new();
+    private readonly object _metricsLock = new();
     private short[] _pcmScratch = new short[1024];
 
     private BluetoothLEDevice? _device;
@@ -95,6 +98,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private TaskCompletionSource<AtvvCapabilities?>? _capsTcs;
     private TaskCompletionSource<bool>? _audioStartTcs;
     private TaskCompletionSource<bool>? _audioStopTcs;
+    private TaskCompletionSource<bool>? _renewalStopTcs;
     private Timer? _watchdogTimer;
     private Timer? _keepAliveTimer;
     private int _keepAliveInFlight;
@@ -106,7 +110,11 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private bool _cancelOpenPending;
     private bool _remoteHoldToTalk;
     private bool _awaitingRenewal;
+    private bool _awaitingFirstRenewalPacket;
     private long _renewalSentTick;
+    private long _renewalCycleStartTick;
+    private long _renewalAudioStartTick;
+    private int _renewalStopAckMs = -1;
     private int _renewalCount;
     private bool _silentHealAttempted;
     private bool _awaitingSilentHeal;
@@ -119,6 +127,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private long _lastPacketTick;
     private long _packetCount;
     private float _peakSessionLevel;
+    private float _topRawPeak1;
+    private float _topRawPeak2;
+    private float _topRawPeak3;
     private string _triggerSource = "Host";
 
     public bool IsConnected => _device is { ConnectionStatus: BluetoothConnectionStatus.Connected };
@@ -360,8 +371,11 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             _nativeToggle.Reset();
             _voiceStartedEmitted = false;
             _awaitingRenewal = false;
+            _awaitingFirstRenewalPacket = false;
             _awaitingSilentHeal = false;
             _cancelOpenPending = false;
+            _renewalStopTcs?.TrySetResult(false);
+            _renewalStopTcs = null;
 
             try { _connCts?.Cancel(); } catch { }
             _connCts?.Dispose(); _connCts = null;
@@ -448,12 +462,15 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             _cancelOpenPending = false;
             _voiceStartedEmitted = false;
             _awaitingRenewal = false;
+            _awaitingFirstRenewalPacket = false;
+            _renewalStopTcs?.TrySetResult(false);
+            _renewalStopTcs = null;
             _renewalCount = 0;
             _silentHealAttempted = false;
             _awaitingSilentHeal = false;
             _hadSilenceWarning = false;
             _packetCount = 0;
-            _peakSessionLevel = 0;
+            ResetSessionAudioMetrics();
             _triggerSource = triggerSource;
             _sessionStartedAt = DateTime.Now;
             _sessionOpenStartTick = Environment.TickCount64;
@@ -561,20 +578,25 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (connGen == _connGen && sessGen == _sessionGen)
             {
                 long now = Environment.TickCount64;
+                GetSessionAudioMetrics(out float sessionPeak, out float rawSpeechPeak);
                 telemetry = new VoiceSessionTelemetry(
                     _sessionStartedAt,
                     (int)_sessionOpenLatencyMs,
                     (int)(now - closeStart),
                     _streamingStartedTick > 0 ? (int)(now - _streamingStartedTick) : 0,
                     _packetCount,
-                    _peakSessionLevel,
+                    sessionPeak,
                     _renewalCount,
                     _triggerSource,
-                    _hadSilenceWarning);
+                    _hadSilenceWarning,
+                    rawSpeechPeak);
                 emitEnd = _voiceStartedEmitted;
                 _voiceStartedEmitted = false;
                 _awaitingRenewal = false;
+                _awaitingFirstRenewalPacket = false;
                 _awaitingSilentHeal = false;
+                _renewalStopTcs?.TrySetResult(false);
+                _renewalStopTcs = null;
                 SetPhaseLocked(VoicePhase.Idle);
             }
         }
@@ -582,7 +604,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         AudioLevelChanged?.Invoke(0f);
         if (emitEnd)
         {
-            KodaLog.Info("BLE", $"Voice ended ({telemetry?.TriggerSource}, open={telemetry?.OpenLatencyMs}ms, close={telemetry?.CloseLatencyMs}ms, pkts={telemetry?.AudioPackets}, peak={telemetry?.PeakLevel:F2}, renewals={telemetry?.Renewals}, heal={telemetry?.HadSilenceWarning})");
+            KodaLog.Info("BLE", $"Voice ended ({telemetry?.TriggerSource}, open={telemetry?.OpenLatencyMs}ms, close={telemetry?.CloseLatencyMs}ms, pkts={telemetry?.AudioPackets}, peak={telemetry?.PeakLevel:F2}, rawPeak={telemetry?.RawSpeechPeak:F2}, renewals={telemetry?.Renewals}, heal={telemetry?.HadSilenceWarning})");
             VoiceEnded?.Invoke(telemetry);
         }
         return true;
@@ -600,6 +622,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             emitEnd = _voiceStartedEmitted;
             _voiceStartedEmitted = false;
             _cancelOpenPending = false;
+            _awaitingFirstRenewalPacket = false;
+            _renewalStopTcs?.TrySetResult(false);
+            _renewalStopTcs = null;
             SetPhaseLocked(VoicePhase.Idle);
         }
         _audioSink.Stop();
@@ -706,18 +731,28 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             else if (_awaitingRenewal || _awaitingSilentHeal)
             {
                 bool wasHeal = _awaitingSilentHeal;
+                long now = Environment.TickCount64;
                 _sessionId = sessionId;
                 _awaitingRenewal = false;
                 _awaitingSilentHeal = false;
                 _consecutiveExtendFailures = 0;
                 _nativeToggle.TryEnterHandsFree();
-                _windowStartedTick = Environment.TickCount64;
-                _lastPacketTick = _windowStartedTick;
+                _windowStartedTick = now;
+                _lastPacketTick = now;
+                _renewalPolicy.Reset(now);
+                int startAckMs = _renewalCycleStartTick > 0 ? (int)(now - _renewalCycleStartTick) : -1;
+                int stopAckMs = _renewalStopAckMs;
+                if (!wasHeal && _renewalCycleStartTick > 0)
+                {
+                    _renewalAudioStartTick = now;
+                    _awaitingFirstRenewalPacket = true;
+                }
                 int aGen = ++_audioGen;
                 EnqueueAudio(new AudioWork(WorkKind.Reset, aGen, null, 0, 0, 0, 0, 0, 0, null));
+                string stopAckLabel = stopAckMs >= 0 ? $"{stopAckMs}ms" : "timeout";
                 KodaLog.Info("BLE", wasHeal
                     ? "Silent-stream recovery succeeded: fresh AUDIO_START received without interrupting dictation"
-                    : $"Audio window renewed (#{_renewalCount}) cleanly");
+                    : $"Audio window renewed (#{_renewalCount}) cleanly (stopAck={stopAckLabel}, startAck={startAckMs}ms)");
                 return;
             }
             else
@@ -738,12 +773,15 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                         _cancelOpenPending = false;
                         _voiceStartedEmitted = false;
                         _awaitingRenewal = false;
+                        _awaitingFirstRenewalPacket = false;
+                        _renewalStopTcs?.TrySetResult(false);
+                        _renewalStopTcs = null;
                         _renewalCount = 0;
                         _silentHealAttempted = false;
                         _awaitingSilentHeal = false;
                         _hadSilenceWarning = false;
                         _packetCount = 0;
-                        _peakSessionLevel = 0;
+                        ResetSessionAudioMetrics();
                         _triggerSource = "Remote";
                         _sessionStartedAt = DateTime.Now;
                         long openNow = Environment.TickCount64;
@@ -760,6 +798,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 _streamingStartedTick = now;
                 _windowStartedTick = now;
                 _lastPacketTick = now;
+                _renewalPolicy.Reset(now);
                 _sessionOpenLatencyMs = Math.Max(0, now - _sessionOpenStartTick);
                 SetPhaseLocked(VoicePhase.Streaming);
                 shouldCancel = _cancelOpenPending;
@@ -850,7 +889,11 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
         lock (_lock)
         {
-            if (_awaitingRenewal || _awaitingSilentHeal) return;
+            if (_awaitingRenewal || _awaitingSilentHeal)
+            {
+                _renewalStopTcs?.TrySetResult(true);
+                return;
+            }
 
             if (_phase == VoicePhase.Draining)
             {
@@ -867,6 +910,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 reopenNative = true;
                 _awaitingRenewal = true;
                 _renewalSentTick = now;
+                _renewalCycleStartTick = 0;
             }
             sessGen = _sessionGen;
         }
@@ -909,15 +953,33 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     {
         int audioGen, frameSize;
         float gain;
+        bool logRenewalResume = false;
+        int resumedRenewalNo = 0;
+        long totalGapMs = 0;
+        long postStartMs = 0;
         lock (_lock)
         {
             if (_phase != VoicePhase.Streaming) return;
-            _lastPacketTick = Environment.TickCount64;
+            long now = Environment.TickCount64;
+            _lastPacketTick = now;
             _packetCount++;
             _nativeToggle.RecordAudioPacket();
+            if (_awaitingFirstRenewalPacket)
+            {
+                _awaitingFirstRenewalPacket = false;
+                logRenewalResume = true;
+                resumedRenewalNo = _renewalCount;
+                totalGapMs = now - _renewalCycleStartTick;
+                postStartMs = now - _renewalAudioStartTick;
+            }
             audioGen = _audioGen;
             frameSize = _frameSize;
             gain = LinearGain;
+        }
+
+        if (logRenewalResume)
+        {
+            KodaLog.Info("BLE", $"Audio packets resumed after renewal (#{resumedRenewalNo}): totalGap={totalGapMs}ms, postStart={postStartMs}ms");
         }
 
         int len = (int)args.CharacteristicValue.Length;
@@ -935,7 +997,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private void StartWatchdogLocked(int sessGen)
     {
         _watchdogTimer?.Dispose();
-        _watchdogTimer = new Timer(_ => WatchdogTick(sessGen), null, 250, 250);
+        _watchdogTimer = new Timer(_ => WatchdogTick(sessGen), null, WatchdogIntervalMs, WatchdogIntervalMs);
     }
 
     private void StartKeepAliveLocked(int connGen, int sessGen)
@@ -1013,6 +1075,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private void WatchdogTick(int sessGen)
     {
         bool triggerRenewal = false;
+        RenewalTriggerReason renewalReason = RenewalTriggerReason.None;
+        long renewalPauseMs = 0;
+        double renewalElapsedSec = 0;
         bool triggerSilentHeal = false;
         bool triggerStop = false;
         string? stopReason = null;
@@ -1035,14 +1100,17 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             else if (AutoRecoverSilentStream && !_silentHealAttempted && !_awaitingRenewal && !_awaitingSilentHeal)
             {
                 long elapsed = now - _streamingStartedTick;
+                GetSessionAudioMetrics(out float currentPeak, out _);
                 bool noPacketsYet = _packetCount == 0 && elapsed >= SilentHealCheckDelayMs;
-                bool pureZeroAudio = _packetCount > 0 && _peakSessionLevel < PureZeroThreshold && elapsed >= PureZeroHealDelayMs;
+                bool pureZeroAudio = _packetCount > 0 && currentPeak < PureZeroThreshold && elapsed >= PureZeroHealDelayMs;
                 if (noPacketsYet || pureZeroAudio)
                 {
                     _silentHealAttempted = true;
                     _awaitingSilentHeal = true;
                     _hadSilenceWarning = true;
                     _renewalSentTick = now;
+                    _renewalCycleStartTick = now;
+                    _renewalStopAckMs = -1;
                     triggerSilentHeal = true;
                 }
             }
@@ -1059,11 +1127,14 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                     triggerStop = true;
                     stopReason = "按住说话释放";
                 }
-                else if (Is011B && now - _windowStartedTick >= RenewalWindowMs)
+                else if (Is011B && _renewalPolicy.ShouldRenew(now, out renewalReason, out renewalPauseMs))
                 {
                     _awaitingRenewal = true;
                     _renewalSentTick = now;
+                    _renewalCycleStartTick = now;
+                    _renewalStopAckMs = -1;
                     _renewalCount++;
+                    renewalElapsedSec = (now - _windowStartedTick) / 1000.0;
                     triggerRenewal = true;
                 }
             }
@@ -1077,7 +1148,10 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         }
         else if (triggerRenewal)
         {
-            KodaLog.Info("BLE", $"Proactively renewing 0x011B 60s audio window (#{_renewalCount}) at 54s");
+            string pauseNote = renewalReason == RenewalTriggerReason.HardDeadline
+                ? "reason=HardDeadline"
+                : $"reason={renewalReason}, pause={renewalPauseMs}ms";
+            KodaLog.Info("BLE", $"Proactively renewing 0x011B 60s audio window (#{_renewalCount}) at {renewalElapsedSec:F1}s ({pauseNote})");
             _ = PerformSeamlessMicCycleAsync(sessGen, ensureAudioLevels: false);
         }
         else if (triggerStop)
@@ -1095,6 +1169,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         byte sid;
         ushort version;
         byte codec;
+        int audioGen, frameSize;
+        float gain;
+        var stopTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_lock)
         {
             if (expectedSessGen != _sessionGen || _phase != VoicePhase.Streaming) return;
@@ -1102,6 +1179,10 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             sid = _sessionId ?? 0;
             version = AtvvVersion;
             codec = SelectedCodec;
+            audioGen = _audioGen;
+            frameSize = _frameSize;
+            gain = LinearGain;
+            _renewalStopTcs = stopTcs;
         }
         if (tx == null) return;
 
@@ -1111,8 +1192,28 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (!vb.IsPlaying) vb.Start();
         }
 
+        await FlushAudioWorkerAsync(audioGen, frameSize, gain, timeoutMs: 25).ConfigureAwait(false);
+
+        long closeSentTick = Environment.TickCount64;
         await WriteTxAsync(tx, AtvvProtocol.BuildMicClose(sid, version), TimeSpan.FromMilliseconds(1000), CancellationToken.None).ConfigureAwait(false);
+        var stopWait = await Task.WhenAny(stopTcs.Task, HighResolutionDelay.DelayAsync(RenewalStopAckTimeoutMs)).ConfigureAwait(false);
+        bool gotStopAck = stopWait == stopTcs.Task && stopTcs.Task.Result;
+        int stopAckMs = gotStopAck ? (int)(Environment.TickCount64 - closeSentTick) : -1;
+
+        lock (_lock)
+        {
+            if (ReferenceEquals(_renewalStopTcs, stopTcs)) _renewalStopTcs = null;
+            if (expectedSessGen != _sessionGen || _phase != VoicePhase.Streaming) return;
+            _renewalStopAckMs = stopAckMs;
+        }
+
         await HighResolutionDelay.DelayAsync(RenewalGapMs).ConfigureAwait(false);
+
+        lock (_lock)
+        {
+            if (expectedSessGen != _sessionGen || _phase != VoicePhase.Streaming) return;
+        }
+
         var st = await WriteTxAsync(tx, AtvvProtocol.BuildMicOpen(version, codec), WriteTimeout, CancellationToken.None).ConfigureAwait(false);
         if (st != GattCommunicationStatus.Success)
         {
@@ -1123,13 +1224,13 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
     private void EnqueueAudio(AudioWork item) => _audioChannel.Writer.TryWrite(item);
 
-    private async Task FlushAudioWorkerAsync(int audioGen, int frameSize, float gain)
+    private async Task FlushAudioWorkerAsync(int audioGen, int frameSize, float gain, int timeoutMs = 120)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var work = new AudioWork(WorkKind.Flush, audioGen, null, 0, frameSize, gain, 0, 0, 0, tcs);
         if (_audioChannel.Writer.TryWrite(work))
         {
-            await Task.WhenAny(tcs.Task, HighResolutionDelay.DelayAsync(120)).ConfigureAwait(false);
+            await Task.WhenAny(tcs.Task, HighResolutionDelay.DelayAsync(timeoutMs)).ConfigureAwait(false);
         }
     }
 
@@ -1198,8 +1299,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         int decoded = _decoder.Decode(frame, _pcmScratch);
         if (decoded <= 0) return;
 
-        _processor.Process(_pcmScratch.AsSpan(0, decoded), gain, out float rms, out float peak);
-        if (peak > _peakSessionLevel) _peakSessionLevel = peak;
+        _processor.Process(_pcmScratch.AsSpan(0, decoded), gain, out float rms, out float peak, out float rawRms, out float rawPeak);
+        _renewalPolicy.ObserveFrame(rawRms, Environment.TickCount64);
+        RecordSessionAudioMetrics(peak, rawPeak);
 
         if (_audioSink is VbCableAudioSink vb)
             vb.WriteSamples(_pcmScratch, decoded);
@@ -1207,6 +1309,50 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             _audioSink.WriteSamples(_pcmScratch.AsSpan(0, decoded));
 
         AudioLevelChanged?.Invoke(rms);
+    }
+
+    private void ResetSessionAudioMetrics()
+    {
+        lock (_metricsLock)
+        {
+            _peakSessionLevel = 0f;
+            _topRawPeak1 = 0f;
+            _topRawPeak2 = 0f;
+            _topRawPeak3 = 0f;
+        }
+    }
+
+    private void RecordSessionAudioMetrics(float postGainPeak, float rawPeak)
+    {
+        lock (_metricsLock)
+        {
+            if (postGainPeak > _peakSessionLevel) _peakSessionLevel = postGainPeak;
+
+            if (rawPeak >= _topRawPeak1)
+            {
+                _topRawPeak3 = _topRawPeak2;
+                _topRawPeak2 = _topRawPeak1;
+                _topRawPeak1 = rawPeak;
+            }
+            else if (rawPeak >= _topRawPeak2)
+            {
+                _topRawPeak3 = _topRawPeak2;
+                _topRawPeak2 = rawPeak;
+            }
+            else if (rawPeak > _topRawPeak3)
+            {
+                _topRawPeak3 = rawPeak;
+            }
+        }
+    }
+
+    private void GetSessionAudioMetrics(out float peakLevel, out float rawSpeechPeak)
+    {
+        lock (_metricsLock)
+        {
+            peakLevel = _peakSessionLevel;
+            rawSpeechPeak = _topRawPeak3 > 0f ? _topRawPeak3 : _topRawPeak1;
+        }
     }
 
     private void SetPhaseLocked(VoicePhase next)

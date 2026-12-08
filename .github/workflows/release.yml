@@ -66,7 +66,7 @@ jobs:
           & $iscc "/DAppVersion=${{ steps.ver.outputs.numeric }}" "/DPublishDir=..\publish\win-x64-single" "/DOutputDir=..\publish\release" "installer\Koda.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Stage release artifacts and SHA256 checksums
+      - name: Stage installer and SHA256 checksum
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
@@ -79,10 +79,7 @@ jobs:
             Move-Item -Force $setupSrc $setupDst
           }
 
-          $portableDst = "publish\release\Koda-$ver-win-x64-portable.exe"
-          Copy-Item -Force "publish\win-x64-single\Koda.exe" $portableDst
-
-          $hashes = Get-ChildItem "publish\release\*.exe" | Sort-Object Name | ForEach-Object {
+          $hashes = Get-ChildItem "publish\release\Koda-Setup-*.exe" | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
             "$h  $($_.Name)"
           }
@@ -98,5 +95,4 @@ jobs:
           prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
           files: |
             publish/release/Koda-Setup-${{ steps.ver.outputs.version }}-win-x64.exe
-            publish/release/Koda-${{ steps.ver.outputs.version }}-win-x64-portable.exe
             publish/release/SHA256SUMS.txt

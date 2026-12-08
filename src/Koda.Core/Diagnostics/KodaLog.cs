@@ -14,7 +14,8 @@ public sealed record VoiceSessionTelemetry(
     float PeakLevel,
     int Renewals,
     string TriggerSource,
-    bool HadSilenceWarning);
+    bool HadSilenceWarning,
+    float RawSpeechPeak = 0f);
 
 public static class KodaLog
 {

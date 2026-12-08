@@ -386,21 +386,40 @@
                                     BorderThickness="1" CornerRadius="10" Padding="22" Margin="0,0,0,16">
                                 <StackPanel>
                                     <!-- Mic Gain -->
-                                    <Grid Margin="0,0,0,16">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="120" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="64" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Text="麦克风增益" Style="{StaticResource FieldLabel}"
-                                                   ToolTip="觉得语音识别声音偏小时可适当调高，默认 +10 dB" />
-                                        <Slider x:Name="SliderGain" Grid.Column="1" Style="{StaticResource StudioSlider}"
-                                                Minimum="-6" Maximum="24" Value="10" TickFrequency="1" IsSnapToTickEnabled="True"
-                                                ValueChanged="OnGainSliderChanged" />
-                                        <TextBlock x:Name="LabelGainValue" Grid.Column="2" Text="+10 dB"
-                                                   FontFamily="{StaticResource MonoFont}" FontSize="12"
-                                                   Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                                    </Grid>
+                                    <StackPanel Margin="0,0,0,16">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="120" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="64" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="麦克风增益" Style="{StaticResource FieldLabel}"
+                                                       ToolTip="调整麦克风放大倍数，内置防爆音保护；录音后会自动给出建议值" />
+                                            <Slider x:Name="SliderGain" Grid.Column="1" Style="{StaticResource StudioSlider}"
+                                                    Minimum="-6" Maximum="24" Value="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                    ValueChanged="OnGainSliderChanged" />
+                                            <TextBlock x:Name="LabelGainValue" Grid.Column="2" Text="+10 dB"
+                                                       FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                                       Foreground="{DynamicResource InkPrimary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        </Grid>
+
+                                        <Grid x:Name="GainAdviceRow" Margin="120,6,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Ellipse x:Name="GainAdviceDot" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="TextGainAdvice" Text="录音后将根据实际音量自动给出增益建议"
+                                                           FontSize="11.5" Foreground="{DynamicResource InkMuted}"
+                                                           TextWrapping="Wrap" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                            <Button x:Name="BtnApplyGainAdvice" Grid.Column="1" Content="应用"
+                                                    Style="{StaticResource GhostButton}" Padding="10,3" FontSize="11.5"
+                                                    Margin="10,0,0,0" Visibility="Collapsed"
+                                                    Click="OnApplyGainAdviceClick" />
+                                        </Grid>
+                                    </StackPanel>
 
                                     <!-- Hold vs Tap Threshold -->
                                     <Grid Margin="0,0,0,16">

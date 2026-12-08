@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using Koda.App.Controls;
 using Koda.App.Services;
 using Koda.App.Windows;
+using Koda.Core.Audio;
 using Koda.Core.Config;
 using Koda.Core.Diagnostics;
 using Koda.Core.Interfaces;
@@ -40,6 +41,7 @@ public partial class MainWindow : Window
     private bool _suppressUiEvents;
     private bool _forceClose;
     private bool _mockPreviewMode;
+    private double? _pendingRecommendedGainDb;
 
     public event Action? ExitRequested;
 
@@ -105,6 +107,12 @@ public partial class MainWindow : Window
         MetricCloseMs.Text = "68 ms";
         MetricPeak.Text = "74%";
         MetricHeals.Text = "0";
+        ApplyGainAdviceVisual(new GainAdvice(
+            GainAdviceKind.Optimal,
+            null,
+            74,
+            3,
+            "当前音量合适（估算峰值 74%）"));
         DiagAudioText.Text = "VB-CABLE 就绪";
         DiagEtwText.Text = "已就绪（4 ms 低延迟）";
         DiagUsbText.Text = "虚拟键盘驱动就绪";
@@ -627,6 +635,55 @@ public partial class MainWindow : Window
         LabelGainValue.Text = FormatGain(db);
         if (_suppressUiEvents) return;
         _controller.ConfigStore.Update(c => c.Voice.GainDb = db);
+        RefreshGainAdviceUi();
+    }
+
+    private void OnApplyGainAdviceClick(object sender, RoutedEventArgs e)
+    {
+        if (_pendingRecommendedGainDb is not double targetDb) return;
+        SliderGain.Value = Math.Clamp(Math.Round(targetDb), SliderGain.Minimum, SliderGain.Maximum);
+        ShowNotice($"已将麦克风增益调整为 {FormatGain(SliderGain.Value)}");
+    }
+
+    private void RefreshGainAdviceUi()
+    {
+        if (_mockPreviewMode || TextGainAdvice == null) return;
+        ApplyGainAdviceVisual(_controller.CurrentGainAdvice);
+    }
+
+    private void ApplyGainAdviceVisual(GainAdvice advice)
+    {
+        if (TextGainAdvice == null || GainAdviceDot == null || BtnApplyGainAdvice == null) return;
+
+        _pendingRecommendedGainDb = advice.RecommendedDb;
+        TextGainAdvice.Text = advice.Summary;
+
+        switch (advice.Kind)
+        {
+            case GainAdviceKind.Optimal:
+                GainAdviceDot.Fill = Res("OkBrush");
+                TextGainAdvice.Foreground = Res("InkSecondary");
+                break;
+            case GainAdviceKind.TooLoud:
+            case GainAdviceKind.TooQuiet:
+                GainAdviceDot.Fill = Res("WarnBrush");
+                TextGainAdvice.Foreground = Res("InkPrimary");
+                break;
+            default:
+                GainAdviceDot.Fill = Res("InkMuted");
+                TextGainAdvice.Foreground = Res("InkMuted");
+                break;
+        }
+
+        if (advice.RecommendedDb is double recDb)
+        {
+            BtnApplyGainAdvice.Content = $"应用 {FormatGain(recDb)}";
+            BtnApplyGainAdvice.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            BtnApplyGainAdvice.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void OnHoldSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -812,6 +869,7 @@ public partial class MainWindow : Window
             MetricPeak.Text = $"{t.PeakLevel * 100:F0}%";
         }
         MetricHeals.Text = _controller.SilentHealCount.ToString();
+        RefreshGainAdviceUi();
 
         DiagAudioText.Text = _controller.AudioHealthDetail;
         DiagAudioText.ToolTip = _controller.AudioHealthDetail;
