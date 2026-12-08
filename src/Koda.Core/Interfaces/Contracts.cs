@@ -89,6 +89,7 @@ public interface IG9N9NLink : IDisposable
     Task<bool> ConnectAsync(ulong bluetoothAddress, CancellationToken ct = default);
     Task DisconnectAsync();
     Task ProbeGattMarkerAsync(Guid marker, CancellationToken ct = default);
+    Task RefreshBatteryAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task<bool> StartVoiceAsync(string triggerSource = "Host");
     Task<bool> StopVoiceAsync(bool skipRemoteCloseWait = false);
 }

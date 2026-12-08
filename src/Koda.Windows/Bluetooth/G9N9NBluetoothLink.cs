@@ -30,11 +30,14 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private static readonly Guid BatteryServiceUuid = new("0000180F-0000-1000-8000-00805F9B34FB");
     private static readonly Guid BatteryLevelUuid = new("00002A19-0000-1000-8000-00805F9B34FB");
     private static readonly Guid HidServiceUuid = new("00001812-0000-1000-8000-00805F9B34FB");
+    private static readonly Guid ModelNumberUuid = new("00002A24-0000-1000-8000-00805F9B34FB");
     private static readonly Guid FirmwareRevUuid = new("00002A26-0000-1000-8000-00805F9B34FB");
+    private static readonly Guid HardwareRevUuid = new("00002A27-0000-1000-8000-00805F9B34FB");
     private static readonly Guid ManufacturerUuid = new("00002A29-0000-1000-8000-00805F9B34FB");
     private static readonly Guid PnpIdUuid = new("00002A50-0000-1000-8000-00805F9B34FB");
 
     private const ushort ZhuhaiJieli011B = 0x011B;
+    private const int BatteryPollIntervalMs = 10 * 60 * 1000;
     private const long RenewalTimeoutMs = 3_000;
     private const int RenewalStopAckTimeoutMs = 150;
     private const int RenewalGapMs = 24;
@@ -79,6 +82,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private BluetoothLEDevice? _device;
     private GattSession? _gattSession;
     private GattDeviceService? _atvvService;
+    private GattDeviceService? _batteryService;
     private GattCharacteristic? _txChar;
     private GattCharacteristic? _audioChar;
     private GattCharacteristic? _controlChar;
@@ -101,7 +105,9 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private TaskCompletionSource<bool>? _renewalStopTcs;
     private Timer? _watchdogTimer;
     private Timer? _keepAliveTimer;
+    private Timer? _batteryPollTimer;
     private int _keepAliveInFlight;
+    private int _batteryRefreshInFlight;
     private int _consecutiveExtendFailures;
 
     // Session metrics & self-heal state
@@ -367,6 +373,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             SetPhaseLocked(VoicePhase.Idle);
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
             _keepAliveTimer?.Dispose(); _keepAliveTimer = null;
+            _batteryPollTimer?.Dispose(); _batteryPollTimer = null;
             _consecutiveExtendFailures = 0;
             _nativeToggle.Reset();
             _voiceStartedEmitted = false;
@@ -386,11 +393,13 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (_device != null) _device.ConnectionStatusChanged -= OnConnectionStatusChanged;
 
             try { _atvvService?.Dispose(); } catch { }
+            try { _batteryService?.Dispose(); } catch { }
             try { if (_gattSession != null) _gattSession.MaintainConnection = false; } catch { }
             try { _gattSession?.Dispose(); } catch { }
             try { _device?.Dispose(); } catch { }
 
             _atvvService = null;
+            _batteryService = null;
             _gattSession = null;
             _device = null;
             _txChar = null;
@@ -543,6 +552,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             SetPhaseLocked(VoicePhase.Draining);
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
             _keepAliveTimer?.Dispose(); _keepAliveTimer = null;
+            _batteryPollTimer?.Dispose(); _batteryPollTimer = null;
             _consecutiveExtendFailures = 0;
             _nativeToggle.Reset();
             tx = _txChar;
@@ -618,6 +628,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (connGen != _connGen || sessGen != _sessionGen) return Task.CompletedTask;
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
             _keepAliveTimer?.Dispose(); _keepAliveTimer = null;
+            _batteryPollTimer?.Dispose(); _batteryPollTimer = null;
             _consecutiveExtendFailures = 0;
             emitEnd = _voiceStartedEmitted;
             _voiceStartedEmitted = false;
@@ -1381,34 +1392,75 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 using var svc = dis.Services[0];
                 var fw = await ReadCharBytesAsync(svc, FirmwareRevUuid, ct).ConfigureAwait(false);
                 var mfr = await ReadCharBytesAsync(svc, ManufacturerUuid, ct).ConfigureAwait(false);
+                var model = await ReadCharBytesAsync(svc, ModelNumberUuid, ct).ConfigureAwait(false);
+                var hw = await ReadCharBytesAsync(svc, HardwareRevUuid, ct).ConfigureAwait(false);
                 var pnp = await ReadCharBytesAsync(svc, PnpIdUuid, ct).ConfigureAwait(false);
 
                 if (gen == _connGen)
                 {
                     FirmwareRevision = DecodeAscii(fw);
                     Manufacturer = DecodeAscii(mfr);
+                    string? modelStr = DecodeAscii(model);
+                    string? hwStr = DecodeAscii(hw);
+                    ushort vid = 0, pid = 0;
                     if (pnp is { Length: >= 7 })
+                    {
+                        vid = (ushort)(pnp[1] | (pnp[2] << 8));
+                        pid = (ushort)(pnp[3] | (pnp[4] << 8));
                         ProductVersion = (ushort)(pnp[5] | (pnp[6] << 8));
-                    KodaLog.Info("BLE", $"Hardware info: mfr='{Manufacturer}', fw='{FirmwareRevision}', ver=0x{ProductVersion ?? 0:X4}");
+                    }
+                    KodaLog.Info("BLE",
+                        $"Hardware info: mfr='{Manufacturer}', model='{modelStr}', fw='{FirmwareRevision}', hw='{hwStr}', vid=0x{vid:X4}, pid=0x{pid:X4}, ver=0x{ProductVersion ?? 0:X4}");
                 }
             }
 
-            var bat = await dev.GetGattServicesForUuidAsync(BatteryServiceUuid).AsTask(ct).ConfigureAwait(false);
+            var bat = await dev.GetGattServicesForUuidAsync(BatteryServiceUuid, BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
             if (bat.Status == GattCommunicationStatus.Success && bat.Services.Count > 0)
             {
                 var batSvc = bat.Services[0];
                 var bChar = await GetCharAsync(batSvc, BatteryLevelUuid, ct).ConfigureAwait(false);
+                bool keepSvc = false;
                 if (bChar != null && gen == _connGen)
                 {
-                    var val = await bChar.ReadValueAsync().AsTask(ct).ConfigureAwait(false);
-                    if (val.Status == GattCommunicationStatus.Success && val.Value is { Length: >= 1 })
+                    lock (_lock)
                     {
-                        CryptographicBuffer.CopyToByteArray(val.Value, out byte[] bytes);
-                        BatteryPercent = Math.Clamp((int)bytes[0], 0, 100);
+                        if (gen == _connGen)
+                        {
+                            _batteryService = batSvc;
+                            _batteryChar = bChar;
+                            keepSvc = true;
+                        }
                     }
-                    bChar.ValueChanged += OnBatteryNotification;
-                    _batteryChar = bChar;
-                    try { await bChar.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask(ct).ConfigureAwait(false); } catch { }
+
+                    if (keepSvc)
+                    {
+                        var val = await bChar.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
+                        if (val.Status == GattCommunicationStatus.Success && val.Value is { Length: >= 1 })
+                        {
+                            CryptographicBuffer.CopyToByteArray(val.Value, out byte[] bytes);
+                            BatteryPercent = Math.Clamp((int)bytes[0], 0, 100);
+                            KodaLog.Info("BLE", $"Battery level (uncached): {BatteryPercent}%");
+                        }
+                        bChar.ValueChanged += OnBatteryNotification;
+                        try { await bChar.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask(ct).ConfigureAwait(false); } catch { }
+
+                        lock (_lock)
+                        {
+                            if (gen == _connGen)
+                            {
+                                _batteryPollTimer?.Dispose();
+                                _batteryPollTimer = new Timer(
+                                    _ => _ = RefreshBatteryAsync(),
+                                    null,
+                                    BatteryPollIntervalMs,
+                                    BatteryPollIntervalMs);
+                            }
+                        }
+                    }
+                }
+                if (!keepSvc)
+                {
+                    try { batSvc.Dispose(); } catch { }
                 }
             }
 
@@ -1417,12 +1469,56 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         catch { }
     }
 
+    public async Task RefreshBatteryAsync(CancellationToken ct = default)
+    {
+        if (Interlocked.Exchange(ref _batteryRefreshInFlight, 1) != 0) return;
+        try
+        {
+            GattCharacteristic? bChar;
+            int gen;
+            CancellationToken connToken;
+            lock (_lock)
+            {
+                if (!IsReady || _phase != VoicePhase.Idle || _batteryChar == null) return;
+                bChar = _batteryChar;
+                gen = _connGen;
+                connToken = _connCts?.Token ?? CancellationToken.None;
+            }
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, connToken);
+            linked.CancelAfter(TimeSpan.FromSeconds(3));
+            var val = await bChar.ReadValueAsync(BluetoothCacheMode.Uncached).AsTask(linked.Token).ConfigureAwait(false);
+            if (gen != _connGen || val.Status != GattCommunicationStatus.Success || val.Value is not { Length: >= 1 })
+                return;
+
+            CryptographicBuffer.CopyToByteArray(val.Value, out byte[] bytes);
+            int nextPct = Math.Clamp((int)bytes[0], 0, 100);
+            int prevPct = BatteryPercent;
+            BatteryPercent = nextPct;
+            if (prevPct != nextPct)
+            {
+                KodaLog.Info("BLE", $"Battery level updated (uncached): {prevPct}% -> {nextPct}%");
+                DeviceInfoUpdated?.Invoke();
+            }
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref _batteryRefreshInFlight, 0);
+        }
+    }
+
     private void OnBatteryNotification(GattCharacteristic sender, GattValueChangedEventArgs args)
     {
         if (args.CharacteristicValue.Length < 1) return;
         CryptographicBuffer.CopyToByteArray(args.CharacteristicValue, out byte[] bytes);
-        BatteryPercent = Math.Clamp((int)bytes[0], 0, 100);
-        DeviceInfoUpdated?.Invoke();
+        int nextPct = Math.Clamp((int)bytes[0], 0, 100);
+        if (BatteryPercent != nextPct)
+        {
+            KodaLog.Info("BLE", $"Battery notification: {BatteryPercent}% -> {nextPct}%");
+            BatteryPercent = nextPct;
+            DeviceInfoUpdated?.Invoke();
+        }
     }
 
     private static async Task<EtwFilterHints> DiscoverEtwHintsAsync(
