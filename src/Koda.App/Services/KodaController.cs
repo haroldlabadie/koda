@@ -161,6 +161,11 @@ public sealed class KodaController : IDisposable
             _bleWatcher.BluetoothRadioRestored += OnBleWatcherRadioRestored;
         }
 
+        if (_audioSink is VbCableAudioSink cableSink)
+        {
+            cableSink.DefaultPlaybackRoutedToCable += OnDefaultPlaybackRoutedToCable;
+        }
+
         _configStore.Saved += ApplyConfigToServices;
     }
 
@@ -195,8 +200,21 @@ public sealed class KodaController : IDisposable
     {
         AudioHealth = _audioSink.ProbeHealth(out string detail);
         AudioHealthDetail = detail;
+        if (AudioHealth == AudioHealthState.Ready &&
+            _audioSink is VbCableAudioSink cableSink &&
+            cableSink.IsDefaultPlaybackRoutedToCable(out string? cableName) &&
+            cableName != null)
+        {
+            KodaLog.Warn("AudioSink", $"Windows default playback endpoint is currently virtual cable: {cableName}");
+            OnDefaultPlaybackRoutedToCable(cableName);
+        }
         StateChanged?.Invoke();
         return AudioHealth;
+    }
+
+    private void OnDefaultPlaybackRoutedToCable(string deviceName)
+    {
+        NoticeRaised?.Invoke("系统默认播放设备当前是 CABLE Input，电脑可能无声，请在右下角音量设置中切回扬声器");
     }
 
     public async Task<IReadOnlyList<DiscoveredRemote>> ScanPairedRemotesAsync(CancellationToken ct = default) =>
@@ -938,6 +956,8 @@ public sealed class KodaController : IDisposable
         _etw.Dispose();
         _link.Dispose();
         _keyInjector.Dispose();
+        if (_audioSink is VbCableAudioSink cableSink)
+            cableSink.DefaultPlaybackRoutedToCable -= OnDefaultPlaybackRoutedToCable;
         _audioSink.Dispose();
     }
 }

@@ -229,23 +229,14 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <TextBlock Text="按键映射" Style="{StaticResource MicroLabel}" Margin="0,0,0,4" />
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock x:Name="SelectedBtnTitle" Text="Netflix"
-                                                   FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource InkPrimary}" />
-                                        <Border x:Name="FastPathChip" Background="{DynamicResource AccentDimBrush}"
-                                                CornerRadius="5" Padding="8,3" Margin="12,0,0,0" VerticalAlignment="Center"
-                                                ToolTip="该按键仅设为智能语音，按下即刻开麦，无需等待双击判定，响应最快">
-                                            <TextBlock Text="极速开麦" FontFamily="{StaticResource SansFont}" FontSize="11"
-                                                       FontWeight="Medium" Foreground="{DynamicResource AccentChipInk}" />
-                                        </Border>
-                                    </StackPanel>
-                                    <TextBlock x:Name="SelectedBtnSub" Text="点击左侧遥控器按键即可切换配置；按下实体键实时高亮"
-                                               FontSize="12" Foreground="{DynamicResource InkMuted}" Margin="0,5,0,0" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="SelectedBtnTitle" Text="Netflix"
+                                               FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource InkPrimary}" />
                                 </StackPanel>
 
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" ToolTip="控制全部自定义按键映射（不影响遥控器自带语音键）">
-                                    <TextBlock Text="全局按键映射" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                                            ToolTip="关闭后暂时停用所有自定义按键映射（不影响遥控器自带语音键）">
+                                    <TextBlock Text="启用按键映射" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" />
                                     <CheckBox x:Name="ToggleMapping" Style="{StaticResource PillToggle}" IsChecked="True" Checked="OnMappingToggleChanged" Unchecked="OnMappingToggleChanged" />
                                 </StackPanel>
                             </Grid>
@@ -334,17 +325,10 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Quick Summary Grid of Key Mappings -->
-                            <Grid Margin="0,20,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="SmartVoiceHintText"
-                                           Text="仅将「单击」设为智能语音（双击和长按留空）时自动启用极速开麦：按一下开始/停止说话，按住说话松手即停。"
-                                           FontSize="11.5" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
-                                <Button Grid.Column="1" x:Name="BtnResetBindings" Content="恢复默认" Style="{StaticResource GhostButton}" Click="OnResetBindingsClick" />
-                            </Grid>
+                            <!-- Reset Action -->
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+                                <Button x:Name="BtnResetBindings" Content="恢复默认" Style="{StaticResource GhostButton}" Click="OnResetBindingsClick" />
+                            </StackPanel>
                         </StackPanel>
                     </ScrollViewer>
 

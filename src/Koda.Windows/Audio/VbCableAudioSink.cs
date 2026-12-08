@@ -86,6 +86,7 @@ public sealed class VbCableAudioSink : IAudioSink
     private int _recoveryAttempts;
 
     public event Action<string>? PlaybackRecoveryFailed;
+    public event Action<string>? DefaultPlaybackRoutedToCable;
 
     public bool IsPlaying
     {
@@ -102,7 +103,11 @@ public sealed class VbCableAudioSink : IAudioSink
         public void OnDeviceStateChanged(string deviceId, DeviceState newState) => owner.InvalidateDeviceCache();
         public void OnDeviceAdded(string pwstrDeviceId) => owner.InvalidateDeviceCache();
         public void OnDeviceRemoved(string deviceId) => owner.InvalidateDeviceCache();
-        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId) { }
+        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
+        {
+            if (flow != DataFlow.Render || role != Role.Multimedia) return;
+            _ = Task.Run(() => owner.NotifyIfDefaultPlaybackIsCable());
+        }
         public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key)
         {
             string? cached;
@@ -328,6 +333,39 @@ public sealed class VbCableAudioSink : IAudioSink
         {
             _stopRequested = true;
             CleanupStreamLocked(preserveBuffer: false);
+        }
+    }
+
+    public bool IsDefaultPlaybackRoutedToCable(out string? deviceName)
+    {
+        deviceName = null;
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            string name = def.FriendlyName;
+            if (IsVirtualCablePlaybackName(name))
+            {
+                deviceName = name;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    internal static bool IsVirtualCablePlaybackName(string? friendlyName) =>
+        !string.IsNullOrWhiteSpace(friendlyName) &&
+        (friendlyName.Contains("CABLE Input", StringComparison.OrdinalIgnoreCase) ||
+         friendlyName.Contains("CABLE In 16ch", StringComparison.OrdinalIgnoreCase));
+
+    private void NotifyIfDefaultPlaybackIsCable()
+    {
+        if (_disposed) return;
+        if (IsDefaultPlaybackRoutedToCable(out string? name) && name != null)
+        {
+            KodaLog.Warn("AudioSink", $"Windows default playback endpoint switched to virtual cable: {name}");
+            DefaultPlaybackRoutedToCable?.Invoke(name);
         }
     }
 

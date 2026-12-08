@@ -53,19 +53,26 @@ Generic Bluetooth remote utilities carry heavy multi-device abstraction and poor
 - **Virtual Audio Cable**: [VB-CABLE](https://vb-audio.com/Cable/) (set `CABLE Output` as your dictation tool's microphone)
 - **Privileges**: Administrator (required by Windows BthPort ETW real-time packet capture; requested automatically via UAC)
 
+## Download & Install
+
+Grab the latest build from [GitHub Releases](https://github.com/haroldlabadie/koda/releases):
+
+- **Installer (recommended)**: `Koda-Setup-<version>-win-x64.exe` — installs to `Program Files\Koda`, adds Start Menu / optional Desktop shortcuts, handles in-place upgrades, and registers a clean Windows uninstaller.
+- **Portable**: `Koda-<version>-win-x64-portable.exe` — single self-contained executable with no installation required.
+
 > Pre-built Release binaries are published **self-contained** — no separate .NET Runtime installation is required.
 
 ## Quick Start
 
 1. Pair your **Chromecast Remote (G9N9N)** in Windows Bluetooth settings.
-2. Install **VB-CABLE** and choose `CABLE Output (VB-Audio Virtual Cable)` as the microphone in your dictation software (WeChat Input, Doubao Input, Windows Dictation, etc.).
-3. Launch `Koda.exe` (accept the UAC prompt).
-4. Press the **Netflix** button (or the physical **Assistant** button) to dictate:
-   - **Short tap**: Hands-free toggle (press again to stop).
+2. Install **VB-CABLE** and choose `CABLE Output (VB-Audio Virtual Cable)` as the microphone in your dictation software (WeChat Input, Doubao Input, Windows Dictation, etc.). Keep your real speakers/headphones as the Windows default playback device (do not set `CABLE Input` as default speakers).
+3. Launch **Koda** (accept the UAC prompt).
+4. Press the **Netflix** button (or the physical **Voice** button) to dictate:
+   - **Tap once**: Tap-to-talk (tap again to stop).
    - **Hold**: Hold-to-talk (release to stop).
 5. Click any button on the left G9N9N canvas to customize Single / Double / Long Press bindings.
 
-## Building from Source
+## Building & Releasing
 
 Requires the [.NET 10 SDK](https://dotnet.microsoft.com/) on Windows x64:
 
@@ -73,11 +80,14 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/) on Windows x64:
 # Run unit tests
 dotnet test Koda.slnx
 
-# Build a self-contained single-file Release executable (no .NET runtime needed on target machines)
+# Build a self-contained single-file Release executable
 .\scripts\publish.ps1 -SingleFile
+
+# Build both single-file executable and Inno Setup installer locally (requires Inno Setup 6)
+.\scripts\publish.ps1 -BuildInstaller
 ```
 
-Output is written to `publish\win-x64\Koda.exe`.
+Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers `.github/workflows/release.yml`, which automatically runs tests and publishes both `Koda-Setup-<version>-win-x64.exe` and `Koda-<version>-win-x64-portable.exe` with `SHA256SUMS.txt` to GitHub Releases.
 
 ## Project Structure
 
@@ -87,9 +97,14 @@ src/
 ├── Koda.Windows/   # WinRT BLE ATVV link, 4ms BthPort ETW, VB-CABLE WASAPI sink, USB/IP & Win32 input
 ├── Koda.App/       # WPF studio interface, interactive G9N9N canvas, system tray
 └── Koda.Tests/     # xUnit test suite (protocol, audio DSP, gesture timing, ETW binding, controller)
+installer/
+└── Koda.iss        # Inno Setup 6 Windows installer definition
 scripts/
 ├── generate-icon.ps1
 └── publish.ps1
+.github/workflows/
+├── ci.yml          # Automated build & unit test CI on main/PRs
+└── release.yml     # Tagged GitHub Release pipeline (installer + portable exe + SHA256SUMS)
 ```
 
 ## Third-Party Notices

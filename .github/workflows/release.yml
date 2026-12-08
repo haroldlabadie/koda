@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $version = "${{ inputs.version }}".TrimStart('v')
+            $tag = "v$version"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $version = $tag.TrimStart('v')
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid semantic version: $version"
+          }
+          $numericVersion = ($version -split '-')[0]
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "numeric=$numericVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build and test
+        run: |
+          dotnet build Koda.slnx -c Release -p:Version=${{ steps.ver.outputs.version }} --nologo
+          dotnet test Koda.slnx -c Release --no-build --nologo
+
+      - name: Publish single-file executable
+        shell: pwsh
+        run: |
+          .\scripts\publish.ps1 -SingleFile -Version "${{ steps.ver.outputs.version }}" -OutputDir "publish\win-x64-single"
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup 6 (ISCC.exe) not found on runner"
+          }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.numeric }}" "/DPublishDir=..\publish\win-x64-single" "/DOutputDir=..\publish\release" "installer\Koda.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage release artifacts and SHA256 checksums
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $num = "${{ steps.ver.outputs.numeric }}"
+          New-Item -ItemType Directory -Force -Path "publish\release" | Out-Null
+
+          $setupSrc = "publish\release\Koda-Setup-$num-win-x64.exe"
+          $setupDst = "publish\release\Koda-Setup-$ver-win-x64.exe"
+          if ($setupSrc -ne $setupDst -and (Test-Path $setupSrc)) {
+            Move-Item -Force $setupSrc $setupDst
+          }
+
+          $portableDst = "publish\release\Koda-$ver-win-x64-portable.exe"
+          Copy-Item -Force "publish\win-x64-single\Koda.exe" $portableDst
+
+          $hashes = Get-ChildItem "publish\release\*.exe" | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          $hashes | Out-File -FilePath "publish\release\SHA256SUMS.txt" -Encoding ascii
+          Get-Content "publish\release\SHA256SUMS.txt"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Koda ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
+          files: |
+            publish/release/Koda-Setup-${{ steps.ver.outputs.version }}-win-x64.exe
+            publish/release/Koda-${{ steps.ver.outputs.version }}-win-x64-portable.exe
+            publish/release/SHA256SUMS.txt

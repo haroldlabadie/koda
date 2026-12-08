@@ -1,4 +1,5 @@
 using Koda.Core.Audio;
+using Koda.Windows.Audio;
 using Xunit;
 
 namespace Koda.Tests;
@@ -47,5 +48,16 @@ public sealed class AudioTests
         processor.Process(loud, 10.0f, out _, out float loudPeak);
         Assert.All(loud, s => Assert.Equal(short.MaxValue, s));
         Assert.InRange(loudPeak, 0.99f, 1.0f);
+    }
+
+    [Theory]
+    [InlineData("CABLE Input (VB-Audio Virtual Cable)", true)]
+    [InlineData("CABLE In 16ch (VB-Audio Virtual Cable)", true)]
+    [InlineData("扬声器 (Realtek(R) Audio)", false)]
+    [InlineData("1 - P27QBA-RA (AMD High Definition Audio Device)", false)]
+    [InlineData("", false)]
+    public void VbCableAudioSink_IdentifiesVirtualCablePlaybackEndpoints(string name, bool expected)
+    {
+        Assert.Equal(expected, VbCableAudioSink.IsVirtualCablePlaybackName(name));
     }
 }

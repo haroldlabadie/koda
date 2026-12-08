@@ -202,8 +202,9 @@ public partial class App : Application
 
             // 1. Verify initial Remote tab state & Netflix selection
             Assert(win.SelectedBtnTitle.Text == "Netflix", $"Expected Netflix selected, got {win.SelectedBtnTitle.Text}");
-            Assert(win.FastPathChip.Visibility == Visibility.Visible, "Expected FastPath chip visible on Netflix");
-            Assert(win.SmartVoiceHintText.Visibility == Visibility.Visible, "SmartVoiceHintText should be visible on regular buttons");
+            Assert(win.FindName("FastPathChip") == null, "FastPathChip must be removed");
+            Assert(win.FindName("SmartVoiceHintText") == null, "SmartVoiceHintText must be removed");
+            Assert(win.FindName("SelectedBtnSub") == null, "Redundant SelectedBtnSub must be removed");
             Assert(win.PhaseBadgeText.Text == "就绪", $"PhaseBadgeText should sync from Link.IsReady, got '{win.PhaseBadgeText.Text}'");
             Assert(win.RemoteCanvas.FindName("TopMicPort") == null, "TopMicPort must not be drawn on front face");
             Assert(win.RemoteCanvas.FindName("StatusLedDot") != null, "StatusLedDot must exist between Power and Input");
@@ -224,7 +225,7 @@ public partial class App : Application
             Assert(win.TabRemote.IsChecked == true && win.ViewRemote.Visibility == Visibility.Visible,
                 "Clicking a remote button from Voice tab must switch back to Remote tab");
             Assert(win.SelectedBtnTitle.Text == "YouTube", $"Expected YouTube selected, got {win.SelectedBtnTitle.Text}");
-            Assert(win.SelectedBtnSub.Text.Contains("双击"), $"Expected double-click summary on YouTube, got '{win.SelectedBtnSub.Text}'");
+            Assert(win.ComboDouble.SelectedItem?.ToString() == "下一曲", $"Expected YouTube DoubleClick=下一曲, got '{win.ComboDouble.SelectedItem}'");
 
             // 3. Verify clicking every single G9N9N button (including Assistant, VolumeUp, VolumeDown, Power, Input, D-pad)
             foreach (G9N9NButton btn in Enum.GetValues<G9N9NButton>())
@@ -236,12 +237,10 @@ public partial class App : Application
                 {
                     Assert(win.PanelAssistantInfo.Visibility == Visibility.Visible, "Assistant panel should be visible");
                     Assert(win.PanelButtonEditor.Visibility == Visibility.Collapsed, "Editor panel should hide for Assistant");
-                    Assert(win.SmartVoiceHintText.Visibility == Visibility.Collapsed, "SmartVoiceHintText must hide for Assistant");
                 }
                 else
                 {
                     Assert(win.PanelButtonEditor.Visibility == Visibility.Visible, $"Editor panel should be visible for {btn}");
-                    Assert(win.SmartVoiceHintText.Visibility == Visibility.Visible, $"SmartVoiceHintText should show for {btn}");
                 }
             }
 

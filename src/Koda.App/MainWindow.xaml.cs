@@ -304,19 +304,13 @@ public partial class MainWindow : Window
             {
                 PanelAssistantInfo.Visibility = Visibility.Visible;
                 PanelButtonEditor.Visibility = Visibility.Collapsed;
-                FastPathChip.Visibility = Visibility.Collapsed;
-                SmartVoiceHintText.Visibility = Visibility.Collapsed;
-                SelectedBtnSub.Text = "遥控器自带语音键，不可改作其他快捷键";
                 return;
             }
 
             PanelAssistantInfo.Visibility = Visibility.Collapsed;
             PanelButtonEditor.Visibility = Visibility.Visible;
-            SmartVoiceHintText.Visibility = Visibility.Visible;
 
             var binding = _controller.Config.GetOrCreateBinding(button);
-            FastPathChip.Visibility = binding.IsPureSmartVoice ? Visibility.Visible : Visibility.Collapsed;
-            SelectedBtnSub.Text = FormatBindingSummary(binding);
 
             SelectActionCombo(ComboSingle, ParamSingle, binding.SingleClick);
             SelectActionCombo(ComboDouble, ParamDouble, binding.DoubleClick);
@@ -326,15 +320,6 @@ public partial class MainWindow : Window
         {
             _suppressUiEvents = false;
         }
-    }
-
-    private static string FormatBindingSummary(ButtonBinding binding)
-    {
-        var parts = new List<string> { $"单击：{ActionCatalog.Summarize(binding.SingleClick)}" };
-        if (binding.DoubleClick.Kind != ActionKind.None)
-            parts.Add($"双击：{ActionCatalog.Summarize(binding.DoubleClick)}");
-        parts.Add($"长按：{ActionCatalog.Summarize(binding.LongPress)}");
-        return string.Join("   ·   ", parts);
     }
 
     private static void SelectActionCombo(System.Windows.Controls.ComboBox combo, TextBox paramBox, ActionSpec spec)
@@ -419,8 +404,6 @@ public partial class MainWindow : Window
             _suppressUiEvents = false;
         }
 
-        FastPathChip.Visibility = updated.IsPureSmartVoice ? Visibility.Visible : Visibility.Collapsed;
-        SelectedBtnSub.Text = FormatBindingSummary(updated);
         RemoteCanvas.UpdateFromConfig(_controller.Config);
     }
 
