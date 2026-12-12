@@ -145,7 +145,9 @@ public static class G9N9NProtocol
         isDown = false;
         if (report.IsEmpty) return false;
 
-        // 8-byte indexed format: [index, 0, 0, 0, 0, 0, 0, 0]
+        // 8-byte indexed format: [index, 0, 0, 0, 0, 0, 0, 0].
+        // Keep this before the 0x0A/0x03 filters so 8-byte indexed Home (0x0A) and Up (0x03) still decode;
+        // ATVV AudioSync is 7 bytes and pointer reports are not 8-byte zero-padded.
         if (report is [_, 0, 0, 0, 0, 0, 0, 0])
             return TryDecodeIndex(report[0], out button, out isDown);
 

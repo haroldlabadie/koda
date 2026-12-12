@@ -87,7 +87,8 @@ public sealed class GainAdvisor
         Array.Sort(snapshot);
         float medianRaw = snapshot[snapshot.Length / 2];
 
-        double clampedCurrent = Math.Clamp(Math.Round(currentGainDb), MinGainDb, MaxGainDb);
+        double safeCurrent = double.IsFinite(currentGainDb) ? currentGainDb : 0.0;
+        double clampedCurrent = Math.Clamp(Math.Round(safeCurrent), MinGainDb, MaxGainDb);
         double idealDb = Math.Clamp(Math.Round(20.0 * Math.Log10(TargetPeak / medianRaw)), MinGainDb, MaxGainDb);
         double projectedPeak = medianRaw * AudioProcessor.DbToLinear(clampedCurrent);
         int estimatedPct = Math.Clamp((int)Math.Round(projectedPeak * 100.0), 0, 100);

@@ -189,14 +189,16 @@ public sealed class AtvvFrameAccumulator
 
         _pendingSync = (predictor, stepIndex);
         _framesBeforeSync = _count == 0 ? 0 : 1;
+        if (frameNumber != 0 || _sawNonZeroSyncFrame)
+            _decodedFrameIndex = unchecked((ushort)(frameNumber - _framesBeforeSync));
     }
 
     public void Append(ReadOnlySpan<byte> data, int frameSize, FrameCallback onFrame)
     {
         if (frameSize <= 0 || data.IsEmpty || _awaitingResync) return;
-        if (data.Length > MaxBufferBytes)
+        if (data.Length > MaxBufferBytes || _count + data.Length > MaxBufferBytes)
         {
-            Reset();
+            NotifyPacketLoss();
             return;
         }
 
@@ -260,7 +262,7 @@ public sealed class AtvvFrameAccumulator
         }
         if (_count + additional > MaxBufferBytes)
         {
-            Reset();
+            NotifyPacketLoss();
             return;
         }
 

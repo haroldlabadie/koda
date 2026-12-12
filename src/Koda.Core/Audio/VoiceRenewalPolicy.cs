@@ -28,8 +28,9 @@ public sealed class VoiceRenewalPolicy
     private const float NoiseFloorMultiplier = 2.2f;
 
     private readonly object _gate = new();
+    private bool _initialized;
     private long _windowStartedTick;
-    private long _quietSinceTick;
+    private long? _quietSinceTick;
     private float _noiseFloor = InitialNoiseFloor;
     private bool _hasFrames;
 
@@ -45,8 +46,9 @@ public sealed class VoiceRenewalPolicy
     {
         lock (_gate)
         {
+            _initialized = true;
             _windowStartedTick = windowStartedTick;
-            _quietSinceTick = 0;
+            _quietSinceTick = null;
             _noiseFloor = InitialNoiseFloor;
             _hasFrames = false;
         }
@@ -74,12 +76,12 @@ public sealed class VoiceRenewalPolicy
             float threshold = ComputeQuietThresholdLocked();
             if (rms <= threshold)
             {
-                if (_quietSinceTick == 0)
+                if (!_quietSinceTick.HasValue)
                     _quietSinceTick = nowTick;
             }
             else
             {
-                _quietSinceTick = 0;
+                _quietSinceTick = null;
             }
         }
     }
@@ -88,8 +90,15 @@ public sealed class VoiceRenewalPolicy
     {
         lock (_gate)
         {
+            if (!_initialized)
+            {
+                reason = RenewalTriggerReason.None;
+                pauseDurationMs = 0;
+                return false;
+            }
+
             long elapsedMs = nowTick - _windowStartedTick;
-            pauseDurationMs = _quietSinceTick > 0 ? Math.Max(0, nowTick - _quietSinceTick) : 0;
+            pauseDurationMs = _quietSinceTick.HasValue ? Math.Max(0, nowTick - _quietSinceTick.Value) : 0;
 
             if (elapsedMs < SoftWindowStartMs)
             {
@@ -103,13 +112,13 @@ public sealed class VoiceRenewalPolicy
                 return true;
             }
 
-            if (elapsedMs >= UrgentWindowStartMs && _quietSinceTick > 0 && pauseDurationMs >= UrgentPauseRequiredMs)
+            if (elapsedMs >= UrgentWindowStartMs && _quietSinceTick.HasValue && pauseDurationMs >= UrgentPauseRequiredMs)
             {
                 reason = RenewalTriggerReason.BreathPause;
                 return true;
             }
 
-            if (_quietSinceTick > 0 && pauseDurationMs >= SoftPauseRequiredMs)
+            if (_quietSinceTick.HasValue && pauseDurationMs >= SoftPauseRequiredMs)
             {
                 reason = RenewalTriggerReason.SpeechPause;
                 return true;

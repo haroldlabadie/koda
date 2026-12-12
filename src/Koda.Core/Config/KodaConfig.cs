@@ -82,9 +82,12 @@ public sealed class KodaConfig
     public VoiceProfile Voice { get; set; } = new();
     public List<ButtonBinding> Bindings { get; set; } = CreateDefaultBindings();
 
+    public ButtonBinding FindBindingOrDefault(G9N9NButton button) =>
+        Bindings.FirstOrDefault(b => b != null && b.Button == button) ?? new ButtonBinding { Button = button };
+
     public ButtonBinding GetOrCreateBinding(G9N9NButton button)
     {
-        var existing = Bindings.FirstOrDefault(b => b.Button == button);
+        var existing = Bindings.FirstOrDefault(b => b != null && b.Button == button);
         if (existing != null) return existing;
         var created = new ButtonBinding { Button = button };
         Bindings.Add(created);
@@ -160,7 +163,13 @@ public sealed class ConfigStore
                         Current = loaded;
                         return Current;
                     }
+                    BackupCorruptFile();
                 }
+            }
+            catch (JsonException ex)
+            {
+                KodaLog.Warn("ConfigStore", $"Config JSON is corrupt, backing up and falling back to defaults: {ex.Message}");
+                BackupCorruptFile();
             }
             catch (Exception ex)
             {
@@ -172,43 +181,149 @@ public sealed class ConfigStore
         }
     }
 
-    public bool Save()
+    public ButtonBinding ReadBinding(G9N9NButton button)
     {
         lock (_lock)
         {
-            try
-            {
-                string? dir = Path.GetDirectoryName(FilePath);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                string tmp = FilePath + ".tmp";
-                string json = JsonSerializer.Serialize(Current, JsonOptions);
-                File.WriteAllText(tmp, json);
-                File.Move(tmp, FilePath, overwrite: true);
-            }
-            catch (Exception ex)
-            {
-                KodaLog.Error("ConfigStore", "Failed to save config", ex);
-                return false;
-            }
+            var found = Current.FindBindingOrDefault(button);
+            return CloneBinding(found);
+        }
+    }
+
+    public List<ButtonBinding> ReadBindingsSnapshot()
+    {
+        lock (_lock)
+        {
+            return Current.Bindings
+                .Where(b => b != null)
+                .Select(CloneBinding)
+                .ToList();
+        }
+    }
+
+    public bool Save()
+    {
+        bool saved;
+        lock (_lock)
+        {
+            saved = SaveLocked();
         }
 
-        Saved?.Invoke();
-        return true;
+        if (saved)
+            RaiseSaved();
+        return saved;
     }
 
     public void Update(Action<KodaConfig> mutate, bool save = true)
     {
+        bool saved = false;
         lock (_lock)
         {
             mutate(Current);
+            EnsureBindingsNormalized(Current);
+            if (save)
+                saved = SaveLocked();
         }
-        if (save) Save();
+        if (saved)
+            RaiseSaved();
+    }
+
+    private bool SaveLocked()
+    {
+        string? tmp = null;
+        try
+        {
+            string? dir = Path.GetDirectoryName(FilePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            tmp = Path.Combine(
+                string.IsNullOrEmpty(dir) ? "." : dir,
+                $"{Path.GetFileName(FilePath)}.{Guid.NewGuid():N}.tmp");
+            string json = JsonSerializer.Serialize(Current, JsonOptions);
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(fs, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+            {
+                writer.Write(json);
+                writer.Flush();
+                fs.Flush(flushToDisk: true);
+            }
+            File.Move(tmp, FilePath, overwrite: true);
+            tmp = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            KodaLog.Error("ConfigStore", "Failed to save config", ex);
+            return false;
+        }
+        finally
+        {
+            if (tmp != null)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+    }
+
+    private void BackupCorruptFile()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+                File.Copy(FilePath, FilePath + ".corrupt", overwrite: true);
+        }
+        catch { }
+    }
+
+    private void RaiseSaved()
+    {
+        var handlers = Saved;
+        if (handlers is null) return;
+        foreach (Action handler in handlers.GetInvocationList())
+        {
+            try { handler(); }
+            catch (Exception ex) { KodaLog.Warn("ConfigStore", $"Saved subscriber error: {ex.Message}"); }
+        }
+    }
+
+    private static ButtonBinding CloneBinding(ButtonBinding src) => new()
+    {
+        Button = src.Button,
+        SingleClick = CloneSpec(src.SingleClick),
+        DoubleClick = CloneSpec(src.DoubleClick),
+        LongPress = CloneSpec(src.LongPress)
+    };
+
+    private static ActionSpec CloneSpec(ActionSpec? src) => src is null
+        ? ActionSpec.Empty
+        : new ActionSpec
+        {
+            Kind = src.Kind,
+            Shortcut = src.Shortcut,
+            Text = src.Text,
+            Url = src.Url
+        };
+
+    private static void EnsureBindingsNormalized(KodaConfig config)
+    {
+        config.Voice ??= new VoiceProfile();
+        config.Bindings ??= [];
+        var seen = new HashSet<G9N9NButton>();
+        var cleaned = new List<ButtonBinding>(config.Bindings.Count);
+        foreach (var item in config.Bindings)
+        {
+            if (item is null || item.Button == G9N9NButton.None) continue;
+            if (!seen.Add(item.Button)) continue;
+            item.SingleClick ??= ActionSpec.Empty;
+            item.DoubleClick ??= ActionSpec.Empty;
+            item.LongPress ??= ActionSpec.Empty;
+            cleaned.Add(item);
+        }
+        config.Bindings = cleaned;
     }
 
     private static void EnsureBindingsComplete(KodaConfig config)
     {
-        config.Voice ??= new VoiceProfile();
-        config.Bindings ??= [];
+        EnsureBindingsNormalized(config);
         var defaults = KodaConfig.CreateDefaultBindings();
         foreach (var def in defaults)
         {

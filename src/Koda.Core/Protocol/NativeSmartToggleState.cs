@@ -93,6 +93,17 @@ public sealed class NativeSmartToggleState
         }
     }
 
+    public bool TryEnterHandsFree(ulong expectedGeneration)
+    {
+        lock (_lock)
+        {
+            if (_phase != NativeButtonPhase.AwaitingReopen || _generation != expectedGeneration) return false;
+            _phase = NativeButtonPhase.HandsFree;
+            _generation++;
+            return true;
+        }
+    }
+
     public bool ShouldStopOnIncomingAudioStart(byte interaction, byte? activeSessionId, byte incomingSessionId)
     {
         lock (_lock)

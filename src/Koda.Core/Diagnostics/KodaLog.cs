@@ -20,10 +20,13 @@ public sealed record VoiceSessionTelemetry(
 public static class KodaLog
 {
     private const int MaxRingEntries = 200;
+    private const long MaxLogFileBytes = 4 * 1024 * 1024;
+    private const int TrimCheckInterval = 256;
     private static readonly object FileLock = new();
     private static readonly ConcurrentQueue<LogEntry> Ring = new();
-    private static string? _logPath;
-    private static bool _enabled = true;
+    private static volatile string? _logPath;
+    private static volatile bool _enabled = true;
+    private static int _writesSinceTrim;
 
     public static string LogFilePath => _logPath ?? ResolveDefaultPath();
 
@@ -31,14 +34,23 @@ public static class KodaLog
 
     public static void Initialize(string? customDirectory = null, bool enabled = true)
     {
-        _enabled = enabled;
         string dir = customDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "Koda",
             "logs");
-        Directory.CreateDirectory(dir);
-        _logPath = Path.Combine(dir, "koda.log");
-        TrimIfOversized(_logPath);
+        string path = Path.Combine(dir, "koda.log");
+        lock (FileLock)
+        {
+            _enabled = enabled;
+            try
+            {
+                Directory.CreateDirectory(dir);
+            }
+            catch { }
+            _logPath = path;
+            _writesSinceTrim = 0;
+            TrimIfOversizedLocked(path);
+        }
     }
 
     public static void Info(string source, string message) => Write("INFO", source, message);
@@ -55,18 +67,32 @@ public static class KodaLog
         while (Ring.Count > MaxRingEntries)
             Ring.TryDequeue(out _);
 
-        EntryAdded?.Invoke(entry);
+        var handlers = EntryAdded;
+        if (handlers is not null)
+        {
+            foreach (Action<LogEntry> handler in handlers.GetInvocationList())
+            {
+                try { handler(entry); }
+                catch { /* Logging callbacks must never crash audio or input hot paths. */ }
+            }
+        }
 
         if (!_enabled) return;
 
         string line = $"[{entry.Timestamp:yyyy-MM-dd HH:mm:ss.fff}] [{level}] [T{Environment.CurrentManagedThreadId:D2}] [{source}] {message}{Environment.NewLine}";
         lock (FileLock)
         {
+            if (!_enabled) return;
             try
             {
                 string path = _logPath ?? ResolveDefaultPath();
                 string? parent = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                if (++_writesSinceTrim >= TrimCheckInterval)
+                {
+                    _writesSinceTrim = 0;
+                    TrimIfOversizedLocked(path);
+                }
                 File.AppendAllText(path, line, Encoding.UTF8);
             }
             catch
@@ -82,12 +108,12 @@ public static class KodaLog
         return Path.Combine(appData, "Koda", "logs", "koda.log");
     }
 
-    private static void TrimIfOversized(string path)
+    private static void TrimIfOversizedLocked(string path)
     {
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists || info.Length < 4 * 1024 * 1024) return;
+            if (!info.Exists || info.Length < MaxLogFileBytes) return;
             string backup = path + ".prev";
             File.Move(path, backup, overwrite: true);
         }
