@@ -5,7 +5,7 @@
 <h1 align="center">Koda</h1>
 
 <p align="center">
-  A low-latency Windows voice dictation &amp; button remapping utility for the <strong>Google Chromecast Voice Remote (G9N9N)</strong>, verified on the <strong>Zhuhai Jieli (<code>zhuhai_jieli</code> / <code>REV_011B</code>)</strong> hardware variant.
+  A low-latency Windows voice dictation &amp; button remapping utility for the <strong>Google Chromecast Voice Remote (G9N9N)</strong>.
 </p>
 
 <p align="center">

@@ -5,7 +5,7 @@
 <h1 align="center">Koda</h1>
 
 <p align="center">
-  专为 <strong>Google Chromecast 语音遥控器（G9N9N）</strong> 打造的 Windows 低延迟语音输入与按键映射工具，已在 <strong>珠海杰理（<code>zhuhai_jieli</code> / <code>REV_011B</code>）</strong> 方案硬件上完成实机验证。
+  专为 <strong>Google Chromecast 语音遥控器（G9N9N）</strong> 打造的 Windows 低延迟语音输入与按键映射工具。
 </p>
 
 <p align="center">
