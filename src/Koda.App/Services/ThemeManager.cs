@@ -15,9 +15,14 @@ public static class ThemeManager
 
     public static void Apply(AppThemeMode mode)
     {
-        CurrentTheme = mode;
         var app = Application.Current;
-        if (app == null) return;
+        if (app == null)
+        {
+            CurrentTheme = mode;
+            return;
+        }
+
+        var next = new ResourceDictionary { Source = mode == AppThemeMode.Light ? LightUri : DarkUri };
 
         var merged = app.Resources.MergedDictionaries;
         ResourceDictionary? existingPalette = null;
@@ -34,7 +39,6 @@ public static class ThemeManager
             }
         }
 
-        var next = new ResourceDictionary { Source = mode == AppThemeMode.Light ? LightUri : DarkUri };
         if (paletteIndex >= 0 && existingPalette != null)
         {
             merged[paletteIndex] = next;
@@ -44,6 +48,7 @@ public static class ThemeManager
             merged.Insert(0, next);
         }
 
+        CurrentTheme = mode;
         ThemeChanged?.Invoke(mode);
     }
 }

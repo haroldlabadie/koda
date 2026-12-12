@@ -20,7 +20,18 @@ public sealed class KodaController : IDisposable
     internal sealed record FastSmartVoiceSnapshot(
         bool MappingEnabled,
         int HoldThresholdMs,
-        HashSet<G9N9NButton> PureSmartVoiceButtons);
+        HashSet<G9N9NButton> PureSmartVoiceButtons,
+        string BindingsFingerprint);
+
+    private sealed record AudioHealthSnapshot(AudioHealthState State, string Detail);
+
+    private enum FastVoiceResult
+    {
+        None,
+        Started,
+        Stopped,
+        Ignored
+    }
 
     private sealed class DictationSessionState
     {
@@ -29,6 +40,8 @@ public sealed class KodaController : IDisposable
         public readonly DictationTriggerStyle Style;
         public readonly DictationEngine Engine;
         public readonly long StartedTick;
+        public bool StartDispatched;
+        public bool GuardBegun;
         public bool SawEngineActive;
         public long InactiveSinceTick;
         public long WrongMicSinceTick;
@@ -60,12 +73,15 @@ public sealed class KodaController : IDisposable
     private readonly Dispatcher _dispatcher;
     private readonly GestureEngine _gestures;
     private readonly GainAdvisor _gainAdvisor = new();
+    private readonly object _telemetryLock = new();
     private readonly SemaphoreSlim _connectWake = new(0, 1);
+    private readonly SemaphoreSlim _connectOpsLock = new(1, 1);
 
     private readonly object _fastLock = new();
-    private volatile FastSmartVoiceSnapshot _fastSnapshot = new(true, 550, []);
+    private volatile FastSmartVoiceSnapshot _fastSnapshot = new(true, 550, [], string.Empty);
     private readonly Dictionary<G9N9NButton, long> _fastVoicePressTick = new();
     private readonly HashSet<G9N9NButton> _fastStopConsumedButtons = [];
+    private bool _configAppliedOnce;
 
     private readonly object _dictationLock = new();
     private int _dictationGen;
@@ -74,14 +90,23 @@ public sealed class KodaController : IDisposable
     private int _dictationPollInFlight;
     private Task _dictationQueue = Task.CompletedTask;
 
+    private volatile AudioHealthSnapshot _audioHealth = new(AudioHealthState.Ready, "检测中…");
+    private VoiceSessionTelemetry? _lastTelemetry;
+    private int _silentHealCount;
+    private int _totalSessionCount;
+
     private CancellationTokenSource? _reconnectCts;
+    private Task? _connectionLoopTask;
+    private long _connectionGen;
     private ulong _probeRound;
     private int _consecutiveConnectFailures;
     private int _etwRecoveryAttempts;
     private int _etwRecoveryInFlight;
     private int _reconnectInFlight;
-    private bool _mappingPausedForCapture;
-    private bool _disposed;
+    private volatile bool _mappingPausedForCapture;
+    private int _disposed;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public ConfigStore ConfigStore => _configStore;
     public KodaConfig Config => _configStore.Current;
@@ -90,16 +115,21 @@ public sealed class KodaController : IDisposable
     public bool IsEtwRunning => _etw.IsRunning;
     public bool IsEtwBound => _etw.IsBound;
     public bool IsUsbKeyboardReady => (_keyInjector as UsbKeyboardInjector)?.IsUsbBackendActive ?? true;
-    public AudioHealthState AudioHealth { get; private set; } = AudioHealthState.Ready;
-    public string AudioHealthDetail { get; private set; } = "检测中…";
-    public VoiceSessionTelemetry? LastTelemetry { get; private set; }
-    public GainAdvice CurrentGainAdvice => _gainAdvisor.Evaluate(Config.Voice.GainDb);
-    public int SilentHealCount { get; private set; }
-    public int TotalSessionCount { get; private set; }
+    public AudioHealthState AudioHealth => _audioHealth.State;
+    public string AudioHealthDetail => _audioHealth.Detail;
+    public VoiceSessionTelemetry? LastTelemetry { get { lock (_telemetryLock) return _lastTelemetry; } }
+    public GainAdvice CurrentGainAdvice { get { lock (_telemetryLock) return _gainAdvisor.Evaluate(Config.Voice.GainDb); } }
+    public int SilentHealCount { get { lock (_telemetryLock) return _silentHealCount; } }
+    public int TotalSessionCount { get { lock (_telemetryLock) return _totalSessionCount; } }
     public bool IsMappingPausedForCapture
     {
         get => _mappingPausedForCapture;
-        set => _mappingPausedForCapture = value;
+        set
+        {
+            if (_mappingPausedForCapture == value) return;
+            _mappingPausedForCapture = value;
+            if (value) ResetGestureAndFastState();
+        }
     }
 
     public event Action<bool, string>? ConnectionChanged;
@@ -143,22 +173,16 @@ public sealed class KodaController : IDisposable
 
         _link.ConnectionChanged += OnLinkConnectionChanged;
         _link.PhaseChanged += OnLinkPhaseChanged;
-        _link.AudioLevelChanged += lvl => AudioLevelChanged?.Invoke(lvl);
+        _link.AudioLevelChanged += OnLinkAudioLevelChanged;
         _link.VoiceStarted += OnLinkVoiceStarted;
         _link.VoiceEnded += OnLinkVoiceEnded;
-        _link.DiagnosticNotice += msg => NoticeRaised?.Invoke(msg);
+        _link.DiagnosticNotice += OnLinkDiagnosticNotice;
         _link.DeviceInfoUpdated += OnLinkDeviceInfoUpdated;
 
         _etw.ButtonEvent += OnEtwButtonEvent;
-        _etw.SourceBound += _ =>
-        {
-            Interlocked.Exchange(ref _etwRecoveryAttempts, 0);
-            StateChanged?.Invoke();
-        };
-        _etw.DeviceDisconnected += addr => { _ = _link.DisconnectAsync(); };
-        _etw.RedactedPacketDetected += _ => NoticeRaised?.Invoke(KodaStrings.T(
-            "Windows 拦截了遥控器按键信号，请重启蓝牙或重启电脑以使设置生效",
-            "Windows redacted BLE HID packets. Restart Bluetooth or reboot to restore key capture."));
+        _etw.SourceBound += OnEtwSourceBound;
+        _etw.DeviceDisconnected += OnEtwDeviceDisconnected;
+        _etw.RedactedPacketDetected += OnEtwRedactedPacketDetected;
         _etw.UnexpectedStop += OnEtwUnexpectedStop;
 
         if (_bleWatcher != null)
@@ -168,6 +192,74 @@ public sealed class KodaController : IDisposable
         }
 
         _configStore.Saved += ApplyConfigToServices;
+    }
+
+    private void OnLinkAudioLevelChanged(float lvl)
+    {
+        if (!IsDisposed) AudioLevelChanged?.Invoke(lvl);
+    }
+
+    private void OnLinkDiagnosticNotice(string msg)
+    {
+        if (!IsDisposed) NoticeRaised?.Invoke(msg);
+    }
+
+    private void OnEtwSourceBound(ulong _)
+    {
+        if (IsDisposed) return;
+        Interlocked.Exchange(ref _etwRecoveryAttempts, 0);
+        StateChanged?.Invoke();
+    }
+
+    private void OnEtwDeviceDisconnected(ulong _)
+    {
+        if (IsDisposed) return;
+        FireAndForget(_link.DisconnectAsync(), "DisconnectOnEtwHciDrop");
+    }
+
+    private void OnEtwRedactedPacketDetected(ulong _)
+    {
+        if (IsDisposed) return;
+        NoticeRaised?.Invoke(KodaStrings.T(
+            "Windows 拦截了遥控器按键信号，请重启蓝牙或重启电脑以使设置生效",
+            "Windows redacted BLE HID packets. Restart Bluetooth or reboot to restore key capture."));
+    }
+
+    private static void FireAndForget(Task task, string operation)
+    {
+        _ = task.ContinueWith(
+            t =>
+            {
+                var ex = t.Exception?.GetBaseException();
+                if (ex is not null and not OperationCanceledException and not ObjectDisposedException)
+                    KodaLog.Warn("Controller", $"{operation} failed: {ex.Message}");
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private void ClearFastVoiceState()
+    {
+        lock (_fastLock)
+        {
+            _fastVoicePressTick.Clear();
+            _fastStopConsumedButtons.Clear();
+        }
+    }
+
+    private void ResetGestureAndFastState()
+    {
+        ClearFastVoiceState();
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished || _dispatcher.CheckAccess())
+        {
+            _gestures.Reset();
+        }
+        else
+        {
+            try { _ = _dispatcher.BeginInvoke(() => _gestures.Reset()); }
+            catch { _gestures.Reset(); }
+        }
     }
 
     public static KodaController CreateLive(Dispatcher dispatcher)
@@ -184,25 +276,28 @@ public sealed class KodaController : IDisposable
 
     public void StartBackgroundServices()
     {
+        if (IsDisposed) return;
         _keyGuard.Install();
         _bleWatcher?.EnsureStarted();
-        _ = Task.Run(() =>
+        FireAndForget(Task.Run(() =>
         {
+            if (IsDisposed) return;
             RefreshAudioHealth();
+            if (IsDisposed) return;
             _keyInjector.WarmUp();
-            StateChanged?.Invoke();
-        });
+            if (!IsDisposed) StateChanged?.Invoke();
+        }), "BackgroundWarmup");
 
         _reconnectCts = new CancellationTokenSource();
-        _ = RunConnectionLoopAsync(_reconnectCts.Token);
+        _connectionLoopTask = RunConnectionLoopAsync(_reconnectCts.Token);
     }
 
     public AudioHealthState RefreshAudioHealth()
     {
-        AudioHealth = _audioSink.ProbeHealth(out string detail);
-        AudioHealthDetail = detail;
-        StateChanged?.Invoke();
-        return AudioHealth;
+        var state = _audioSink.ProbeHealth(out string detail);
+        _audioHealth = new AudioHealthSnapshot(state, detail);
+        if (!IsDisposed) StateChanged?.Invoke();
+        return state;
     }
 
     public async Task<IReadOnlyList<DiscoveredRemote>> ScanPairedRemotesAsync(CancellationToken ct = default) =>
@@ -210,56 +305,105 @@ public sealed class KodaController : IDisposable
 
     public async Task<bool> ConnectRemoteAsync(ulong address, string? name = null, CancellationToken ct = default)
     {
-        if (address == 0) return false;
-        _configStore.Update(cfg =>
+        if (IsDisposed || address == 0) return false;
+        using var linkedCts = _reconnectCts != null
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct, _reconnectCts.Token)
+            : null;
+        var effectiveCt = linkedCts?.Token ?? ct;
+
+        bool acquired = false;
+        try
         {
-            cfg.Remote ??= new RemoteRecord();
-            cfg.Remote.BluetoothAddress = address;
-            if (!string.IsNullOrWhiteSpace(name)) cfg.Remote.Name = name;
-        });
-        return await _link.ConnectAsync(address, ct).ConfigureAwait(false);
+            await _connectOpsLock.WaitAsync(effectiveCt).ConfigureAwait(false);
+            acquired = true;
+            if (IsDisposed || effectiveCt.IsCancellationRequested) return false;
+
+            _configStore.Update(cfg =>
+            {
+                cfg.Remote ??= new RemoteRecord();
+                cfg.Remote.BluetoothAddress = address;
+                if (!string.IsNullOrWhiteSpace(name)) cfg.Remote.Name = name;
+            });
+
+            bool ok = await _link.ConnectAsync(address, effectiveCt).ConfigureAwait(false);
+            if (ok) Interlocked.Exchange(ref _consecutiveConnectFailures, 0);
+            return ok;
+        }
+        catch (OperationCanceledException) { return false; }
+        catch (ObjectDisposedException) { return false; }
+        finally
+        {
+            if (acquired)
+            {
+                try { _connectOpsLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
     }
 
     public Task ReconnectNowAsync()
     {
+        if (IsDisposed) return Task.CompletedTask;
         if (Interlocked.Exchange(ref _reconnectInFlight, 1) != 0)
             return Task.CompletedTask;
+
+        var ct = _reconnectCts?.Token ?? CancellationToken.None;
 
         // Hop off the caller thread (WPF UI thread) immediately before touching BLE/audio state.
         return Task.Run(async () =>
         {
+            bool acquired = false;
             try
             {
+                await _connectOpsLock.WaitAsync(ct).ConfigureAwait(false);
+                acquired = true;
+                if (IsDisposed || ct.IsCancellationRequested) return;
+
                 ulong addr = Config.Remote?.BluetoothAddress ?? 0;
                 if (addr != 0)
                 {
-                    if (await _link.ConnectAsync(addr).ConfigureAwait(false))
+                    if (await _link.ConnectAsync(addr, ct).ConfigureAwait(false))
                     {
-                        _consecutiveConnectFailures = 0;
+                        Interlocked.Exchange(ref _consecutiveConnectFailures, 0);
                         return;
                     }
                 }
 
-                var found = await _link.FindPairedRemotesAsync().ConfigureAwait(false);
+                if (IsDisposed || ct.IsCancellationRequested) return;
+                var found = await _link.FindPairedRemotesAsync(ct).ConfigureAwait(false);
                 if (found.Count > 0)
                 {
                     var preferred = found.FirstOrDefault(r => r.IsConnected);
                     var target = preferred.BluetoothAddress != 0 ? preferred : found[0];
-                    await ConnectRemoteAsync(target.BluetoothAddress, target.Name).ConfigureAwait(false);
+                    _configStore.Update(cfg =>
+                    {
+                        cfg.Remote ??= new RemoteRecord();
+                        cfg.Remote.BluetoothAddress = target.BluetoothAddress;
+                        if (!string.IsNullOrWhiteSpace(target.Name)) cfg.Remote.Name = target.Name;
+                    });
+                    if (await _link.ConnectAsync(target.BluetoothAddress, ct).ConfigureAwait(false))
+                    {
+                        Interlocked.Exchange(ref _consecutiveConnectFailures, 0);
+                    }
                 }
-                else
+                else if (!IsDisposed)
                 {
                     NoticeRaised?.Invoke(KodaStrings.T(
                         "未发现已配对的 Chromecast 遥控器，请先在 Windows 蓝牙中配对",
                         "No paired Chromecast Remote found. Pair it in Windows Bluetooth settings first."));
                 }
             }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 KodaLog.Warn("Controller", $"ReconnectNowAsync error: {ex.Message}");
             }
             finally
             {
+                if (acquired)
+                {
+                    try { _connectOpsLock.Release(); } catch (ObjectDisposedException) { }
+                }
                 Interlocked.Exchange(ref _reconnectInFlight, 0);
             }
         });
@@ -267,6 +411,7 @@ public sealed class KodaController : IDisposable
 
     public void ApplyConfigToServices()
     {
+        if (IsDisposed) return;
         var cfg = Config;
         int holdMs = Math.Clamp(cfg.Voice.HoldThresholdMs, 250, 1500);
         _link.NativeVoiceMode = cfg.Voice.NativeVoiceMode;
@@ -275,16 +420,31 @@ public sealed class KodaController : IDisposable
         _link.AutoRecoverSilentStream = cfg.Voice.AutoRecoverSilentStream;
         _link.NativeHoldThresholdMs = holdMs;
 
+        var bindings = _configStore.ReadBindingsSnapshot();
         var smartSet = new HashSet<G9N9NButton>();
-        foreach (var b in cfg.Bindings)
+        var fpParts = new List<string>(bindings.Count);
+        foreach (var b in bindings)
         {
             if (b.IsPureSmartVoice) smartSet.Add(b.Button);
+            fpParts.Add($"{(int)b.Button}:{(int)b.SingleClick.Kind}/{b.SingleClick.Shortcut}/{b.SingleClick.Text}/{b.SingleClick.Url}:{(int)b.DoubleClick.Kind}/{b.DoubleClick.Shortcut}/{b.DoubleClick.Text}/{b.DoubleClick.Url}:{(int)b.LongPress.Kind}/{b.LongPress.Shortcut}/{b.LongPress.Text}/{b.LongPress.Url}");
         }
+        string fingerprint = string.Join("|", fpParts);
+
+        var prev = _fastSnapshot;
+        bool mappingOrBindingsChanged = _configAppliedOnce &&
+            (prev.MappingEnabled != cfg.CustomMappingEnabled || !string.Equals(prev.BindingsFingerprint, fingerprint, StringComparison.Ordinal));
+        _configAppliedOnce = true;
 
         _fastSnapshot = new FastSmartVoiceSnapshot(
             cfg.CustomMappingEnabled,
             holdMs,
-            smartSet);
+            smartSet,
+            fingerprint);
+
+        if (mappingOrBindingsChanged || !cfg.CustomMappingEnabled)
+        {
+            ResetGestureAndFastState();
+        }
 
         StateChanged?.Invoke();
     }
@@ -309,54 +469,71 @@ public sealed class KodaController : IDisposable
 
     private async Task RunConnectionLoopAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        while (!ct.IsCancellationRequested && !IsDisposed)
         {
+            bool acquired = false;
             try
             {
                 if (!_link.IsReady)
                 {
-                    ulong target = Config.Remote?.BluetoothAddress ?? 0;
-                    string? targetName = Config.Remote?.Name;
+                    await _connectOpsLock.WaitAsync(ct).ConfigureAwait(false);
+                    acquired = true;
 
-                    if (target == 0 || _consecutiveConnectFailures >= 3)
+                    if (!ct.IsCancellationRequested && !IsDisposed && !_link.IsReady)
                     {
-                        var paired = await _link.FindPairedRemotesAsync(ct).ConfigureAwait(false);
-                        if (paired.Count > 0)
+                        ulong target = Config.Remote?.BluetoothAddress ?? 0;
+                        string? targetName = Config.Remote?.Name;
+
+                        if (target == 0 || Volatile.Read(ref _consecutiveConnectFailures) >= 3)
                         {
-                            var preferred = paired.FirstOrDefault(r => r.IsConnected);
-                            var chosen = preferred.BluetoothAddress != 0 ? preferred : paired[0];
-                            target = chosen.BluetoothAddress;
-                            targetName = chosen.Name;
-                            _configStore.Update(c => c.Remote = new RemoteRecord
+                            var paired = await _link.FindPairedRemotesAsync(ct).ConfigureAwait(false);
+                            if (paired.Count > 0)
                             {
-                                BluetoothAddress = target,
-                                Name = targetName
-                            });
-                            _consecutiveConnectFailures = 0;
+                                var preferred = paired.FirstOrDefault(r => r.IsConnected);
+                                var chosen = preferred.BluetoothAddress != 0 ? preferred : paired[0];
+                                target = chosen.BluetoothAddress;
+                                targetName = chosen.Name;
+                                _configStore.Update(c => c.Remote = new RemoteRecord
+                                {
+                                    BluetoothAddress = target,
+                                    Name = targetName
+                                });
+                                Interlocked.Exchange(ref _consecutiveConnectFailures, 0);
+                            }
                         }
-                    }
 
-                    if (target != 0)
-                    {
-                        bool ok = await _link.ConnectAsync(target, ct).ConfigureAwait(false);
-                        _consecutiveConnectFailures = ok ? 0 : _consecutiveConnectFailures + 1;
+                        if (target != 0 && !ct.IsCancellationRequested && !IsDisposed)
+                        {
+                            bool ok = await _link.ConnectAsync(target, ct).ConfigureAwait(false);
+                            if (ok) Interlocked.Exchange(ref _consecutiveConnectFailures, 0);
+                            else Interlocked.Increment(ref _consecutiveConnectFailures);
+                        }
                     }
                 }
             }
             catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
             catch (Exception ex) { KodaLog.Warn("Controller", $"Auto-connect cycle error: {ex.Message}"); }
+            finally
+            {
+                if (acquired)
+                {
+                    try { _connectOpsLock.Release(); } catch (ObjectDisposedException) { }
+                }
+            }
 
             try
             {
                 await _connectWake.WaitAsync(5000, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
         }
     }
 
     internal void SignalConnectWake()
     {
-        if (_disposed) return;
+        if (IsDisposed) return;
         try
         {
             if (_connectWake.CurrentCount == 0)
@@ -368,7 +545,7 @@ public sealed class KodaController : IDisposable
 
     private void OnBleWatcherDeviceOnline(ulong address, string source)
     {
-        if (_disposed || _link.IsReady) return;
+        if (IsDisposed || _link.IsReady) return;
         ulong saved = Config.Remote?.BluetoothAddress ?? 0;
         if (saved != 0 && saved != address) return;
         KodaLog.Info("Controller", $"BLE watcher detected remote online (0x{address:X12}, {source}); waking auto-connect");
@@ -377,7 +554,7 @@ public sealed class KodaController : IDisposable
 
     private void OnBleWatcherRadioRestored()
     {
-        if (_disposed || _link.IsReady) return;
+        if (IsDisposed || _link.IsReady) return;
         KodaLog.Info("Controller", "Bluetooth radio restored; waking auto-connect");
         SignalConnectWake();
     }
@@ -385,50 +562,69 @@ public sealed class KodaController : IDisposable
     private void OnEtwUnexpectedStop(string reason)
     {
         KodaLog.Warn("Controller", $"ETW receiver stopped unexpectedly: {reason}");
-        StateChanged?.Invoke();
-        if (_disposed || !_link.IsReady) return;
-        _ = RecoverEtwAsync(reason);
+        if (!IsDisposed) StateChanged?.Invoke();
+        if (IsDisposed || !_link.IsReady) return;
+        FireAndForget(RecoverEtwAsync(reason), "RecoverEtw");
     }
 
     internal async Task<bool> RecoverEtwAsync(string reason, int? overrideDelayMs = null)
     {
         if (Interlocked.Exchange(ref _etwRecoveryInFlight, 1) != 0) return false;
+        long startGen = Volatile.Read(ref _connectionGen);
+        var ct = _reconnectCts?.Token ?? CancellationToken.None;
         try
         {
-            if (_disposed || !_link.IsReady) return false;
-            int attempt = Interlocked.Increment(ref _etwRecoveryAttempts);
-            if (attempt > 5)
+            while (!IsDisposed && !ct.IsCancellationRequested)
             {
-                KodaLog.Warn("Controller", $"ETW auto-recovery paused after {attempt - 1} attempts ({reason})");
-                NoticeRaised?.Invoke(KodaStrings.T(
-                    "按键监听意外中断且自动恢复失败，请点击「重连」或重启 Koda",
-                    "Key capture stopped and auto-recovery failed. Click Reconnect or restart Koda."));
-                return false;
+                if (!_link.IsReady || _etw.IsRunning || Volatile.Read(ref _connectionGen) != startGen)
+                    return false;
+
+                int attempt = Interlocked.Increment(ref _etwRecoveryAttempts);
+                if (attempt > 5)
+                {
+                    KodaLog.Warn("Controller", $"ETW auto-recovery paused after {attempt - 1} attempts ({reason})");
+                    if (!IsDisposed)
+                    {
+                        NoticeRaised?.Invoke(KodaStrings.T(
+                            "按键监听意外中断且自动恢复失败，请点击「重连」或重启 Koda",
+                            "Key capture stopped and auto-recovery failed. Click Reconnect or restart Koda."));
+                    }
+                    return false;
+                }
+
+                int delayMs = overrideDelayMs ?? attempt switch
+                {
+                    1 => 400,
+                    2 => 1000,
+                    _ => 2000
+                };
+                if (delayMs > 0)
+                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
+
+                if (IsDisposed || ct.IsCancellationRequested || !_link.IsReady || _etw.IsRunning ||
+                    Volatile.Read(ref _connectionGen) != startGen)
+                {
+                    return false;
+                }
+
+                ulong addr = _link.ConnectedAddress;
+                if (addr == 0) return false;
+
+                var marker = Guid.NewGuid();
+                var hints = _link.EtwHints;
+                KodaLog.Info("Controller", $"Attempting ETW auto-recovery #{attempt} for 0x{addr:X12}");
+                if (_etw.Start(addr, marker, hints))
+                {
+                    await ProbeEtwAsync(marker, ct).ConfigureAwait(false);
+                    if (!IsDisposed) StateChanged?.Invoke();
+                    return true;
+                }
             }
 
-            int delayMs = overrideDelayMs ?? attempt switch
-            {
-                1 => 400,
-                2 => 1000,
-                _ => 2000
-            };
-            if (delayMs > 0)
-                await Task.Delay(delayMs).ConfigureAwait(false);
-
-            if (_disposed || !_link.IsReady) return false;
-            ulong addr = _link.ConnectedAddress;
-            if (addr == 0) return false;
-
-            var marker = Guid.NewGuid();
-            var hints = _link.EtwHints;
-            KodaLog.Info("Controller", $"Attempting ETW auto-recovery #{attempt} for 0x{addr:X12}");
-            if (_etw.Start(addr, marker, hints))
-            {
-                await ProbeEtwAsync(marker).ConfigureAwait(false);
-                StateChanged?.Invoke();
-                return true;
-            }
-
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
             return false;
         }
         catch (Exception ex)
@@ -444,6 +640,9 @@ public sealed class KodaController : IDisposable
 
     private void OnLinkConnectionChanged(bool connected, string message)
     {
+        if (IsDisposed) return;
+        Interlocked.Increment(ref _connectionGen);
+
         if (connected)
         {
             Interlocked.Exchange(ref _etwRecoveryAttempts, 0);
@@ -452,11 +651,12 @@ public sealed class KodaController : IDisposable
             var hints = _link.EtwHints;
             if (_etw.Start(addr, marker, hints))
             {
-                _ = ProbeEtwAsync(marker);
+                FireAndForget(ProbeEtwAsync(marker, _reconnectCts?.Token ?? CancellationToken.None), "ProbeEtwOnConnect");
             }
         }
         else
         {
+            ResetGestureAndFastState();
             ReleaseDictationIfHeld();
         }
 
@@ -464,23 +664,30 @@ public sealed class KodaController : IDisposable
         StateChanged?.Invoke();
     }
 
-    private async Task ProbeEtwAsync(Guid marker)
+    private async Task ProbeEtwAsync(Guid marker, CancellationToken ct = default)
     {
         ulong round = Interlocked.Increment(ref _probeRound);
         _etw.BeginProbe(round);
         try
         {
-            await _link.ProbeGattMarkerAsync(marker).ConfigureAwait(false);
+            await _link.ProbeGattMarkerAsync(marker, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex)
+        {
+            KodaLog.Warn("Controller", $"ETW probe error: {ex.Message}");
         }
         finally
         {
             _etw.EndProbe(round);
-            StateChanged?.Invoke();
+            if (!IsDisposed) StateChanged?.Invoke();
         }
     }
 
     private void OnLinkDeviceInfoUpdated()
     {
+        if (IsDisposed) return;
         if (_link.ConnectedAddress != 0)
         {
             _configStore.Update(c =>
@@ -491,17 +698,19 @@ public sealed class KodaController : IDisposable
                 c.Remote.Manufacturer = _link.Manufacturer;
             });
         }
-        StateChanged?.Invoke();
+        if (!IsDisposed) StateChanged?.Invoke();
     }
 
     private void OnLinkPhaseChanged(VoicePhase phase)
     {
+        if (IsDisposed) return;
         VoicePhaseChanged?.Invoke(phase);
         StateChanged?.Invoke();
     }
 
     private void OnLinkVoiceStarted()
     {
+        if (IsDisposed) return;
         var voice = Config.Voice;
         string shortcut = voice.Shortcut?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(shortcut)) return;
@@ -510,60 +719,89 @@ public sealed class KodaController : IDisposable
         DictationEngine engine = voice.Engine;
         lock (_dictationLock)
         {
-            if (_activeDictation != null) return;
+            if (IsDisposed || _activeDictation != null) return;
             var session = new DictationSessionState(++_dictationGen, shortcut, voice.TriggerStyle, engine, Environment.TickCount64);
             _activeDictation = session;
-            _keyGuard.BeginShortcutHold(shortcut, isHoldStyle);
             _dictationQueue = _dictationQueue.ContinueWith(_ =>
             {
-                if (_disposed) return;
-
-                bool kodaForegroundForIme = engine is DictationEngine.WeChatInput or DictationEngine.DoubaoInput
-                    && SafeIsOwnProcessForeground();
-
-                if (isHoldStyle)
+                try
                 {
-                    if (kodaForegroundForIme) NotifyKodaForegroundUipi(engine);
-                    _keyInjector.SendDown(shortcut);
-                    return;
-                }
+                    if (IsDisposed) return;
 
-                bool skipStartClick = false;
-                if (_dictationMonitor != null)
-                {
-                    var snap = SafeProbeDictation(engine);
-                    if (snap.Supported && snap.EngineActiveAny)
+                    if (isHoldStyle)
                     {
-                        skipStartClick = true;
                         lock (_dictationLock)
                         {
+                            if (IsDisposed || !ReferenceEquals(_activeDictation, session)) return;
+                            session.StartDispatched = true;
+                            session.GuardBegun = true;
+                        }
+
+                        _keyGuard.BeginShortcutHold(shortcut, isHoldToTalk: true);
+                        bool kodaForegroundForImeHold = engine is DictationEngine.WeChatInput or DictationEngine.DoubaoInput
+                            && SafeIsOwnProcessForeground();
+                        if (kodaForegroundForImeHold) NotifyKodaForegroundUipi(engine);
+                        _keyInjector.SendDown(shortcut);
+                        return;
+                    }
+
+                    DictationCaptureSnapshot snap = default;
+                    if (_dictationMonitor != null)
+                    {
+                        snap = SafeProbeDictation(engine);
+                    }
+
+                    bool skipStartClick = false;
+                    lock (_dictationLock)
+                    {
+                        if (IsDisposed || !ReferenceEquals(_activeDictation, session)) return;
+                        session.StartDispatched = true;
+                        session.GuardBegun = true;
+                        if (snap.Supported && snap.EngineActiveAny)
+                        {
+                            skipStartClick = true;
                             session.SawEngineActive = true;
                         }
+                    }
+
+                    _keyGuard.BeginShortcutHold(shortcut, isHoldToTalk: false);
+
+                    if (skipStartClick)
+                    {
                         KodaLog.Info("Controller", $"Dictation engine ({engine}) is already active; skipping start toggle shortcut to stay in sync");
                     }
-                }
+                    else
+                    {
+                        bool kodaForegroundForIme = engine is DictationEngine.WeChatInput or DictationEngine.DoubaoInput
+                            && SafeIsOwnProcessForeground();
+                        if (kodaForegroundForIme) NotifyKodaForegroundUipi(engine);
+                        _keyInjector.SendClick(shortcut);
+                    }
 
-                if (!skipStartClick)
+                    StartDictationSyncTimer(session);
+                }
+                catch (Exception ex)
                 {
-                    if (kodaForegroundForIme) NotifyKodaForegroundUipi(engine);
-                    _keyInjector.SendClick(shortcut);
+                    KodaLog.Warn("Controller", $"Dictation start task error: {ex.Message}");
                 }
-
-                StartDictationSyncTimer(session);
             }, TaskScheduler.Default);
         }
     }
 
     private void OnLinkVoiceEnded(VoiceSessionTelemetry? telemetry)
     {
+        if (IsDisposed) return;
         ReleaseDictationIfHeld();
 
         if (telemetry != null)
         {
-            LastTelemetry = telemetry;
-            TotalSessionCount++;
-            if (telemetry.HadSilenceWarning) SilentHealCount++;
-            _gainAdvisor.RecordSession(telemetry);
+            lock (_telemetryLock)
+            {
+                _lastTelemetry = telemetry;
+                _totalSessionCount++;
+                if (telemetry.HadSilenceWarning) _silentHealCount++;
+                _gainAdvisor.RecordSession(telemetry);
+            }
             SessionCompleted?.Invoke(telemetry);
         }
         StateChanged?.Invoke();
@@ -584,50 +822,59 @@ public sealed class KodaController : IDisposable
 
             _dictationQueue = _dictationQueue.ContinueWith(_ =>
             {
+                bool startDispatched;
+                bool guardBegun;
+                bool suppressStop;
+                bool sawEngineActive;
+                lock (_dictationLock)
+                {
+                    startDispatched = session.StartDispatched;
+                    guardBegun = session.GuardBegun;
+                    suppressStop = session.SuppressStopToggle;
+                    sawEngineActive = session.SawEngineActive;
+                }
+
                 try
                 {
-                    if (!string.IsNullOrEmpty(session.Shortcut))
+                    if (startDispatched && !string.IsNullOrEmpty(session.Shortcut))
                     {
                         if (session.Style == DictationTriggerStyle.HoldToTalk)
                         {
+                            _keyGuard.PrepareHoldRelease();
                             _keyInjector.Release();
                         }
-                        else
+                        else if (!suppressStop)
                         {
-                            bool suppressStop;
-                            bool sawEngineActive;
-                            lock (_dictationLock)
+                            bool shouldSendStop = true;
+                            if (_dictationMonitor != null)
                             {
-                                suppressStop = session.SuppressStopToggle;
-                                sawEngineActive = session.SawEngineActive;
+                                var snap = SafeProbeDictation(session.Engine);
+                                long elapsedMs = Environment.TickCount64 - session.StartedTick;
+                                if (snap.Supported && !snap.EngineActiveAny &&
+                                    (sawEngineActive || (snap.EnginePresent && elapsedMs >= _dictationStopGraceMs)))
+                                {
+                                    shouldSendStop = false;
+                                    KodaLog.Info("Controller", $"Dictation engine ({session.Engine}) is already inactive; skipping stop toggle shortcut to avoid state inversion");
+                                }
                             }
 
-                            if (!suppressStop)
+                            if (shouldSendStop)
                             {
-                                bool shouldSendStop = true;
-                                if (_dictationMonitor != null)
-                                {
-                                    var snap = SafeProbeDictation(session.Engine);
-                                    long elapsedMs = Environment.TickCount64 - session.StartedTick;
-                                    if (snap.Supported && !snap.EngineActiveAny &&
-                                        (sawEngineActive || (snap.EnginePresent && elapsedMs >= _dictationStopGraceMs)))
-                                    {
-                                        shouldSendStop = false;
-                                        KodaLog.Info("Controller", $"Dictation engine ({session.Engine}) is already inactive; skipping stop toggle shortcut to avoid state inversion");
-                                    }
-                                }
-
-                                if (shouldSendStop)
-                                {
-                                    _keyInjector.SendClick(session.Shortcut);
-                                }
+                                _keyGuard.BeginShortcutHold(session.Shortcut, isHoldToTalk: false);
+                                guardBegun = true;
+                                _keyInjector.SendClick(session.Shortcut);
                             }
                         }
                     }
                 }
+                catch (Exception ex)
+                {
+                    KodaLog.Warn("Controller", $"Dictation stop task error: {ex.Message}");
+                }
                 finally
                 {
-                    _keyGuard.EndShortcutHold();
+                    if (guardBegun)
+                        _keyGuard.EndShortcutHold();
                 }
             }, TaskScheduler.Default);
             pending = _dictationQueue;
@@ -645,7 +892,7 @@ public sealed class KodaController : IDisposable
         if (_dictationMonitor == null) return;
         lock (_dictationLock)
         {
-            if (_disposed || !ReferenceEquals(_activeDictation, session)) return;
+            if (IsDisposed || !ReferenceEquals(_activeDictation, session)) return;
             _dictationSyncTimer?.Dispose();
             _dictationSyncTimer = new System.Threading.Timer(
                 _ => PollDictationSync(session),
@@ -662,7 +909,7 @@ public sealed class KodaController : IDisposable
         {
             lock (_dictationLock)
             {
-                if (_disposed || !ReferenceEquals(_activeDictation, session)) return;
+                if (IsDisposed || !ReferenceEquals(_activeDictation, session)) return;
             }
 
             var snap = SafeProbeDictation(session.Engine);
@@ -685,7 +932,7 @@ public sealed class KodaController : IDisposable
 
             lock (_dictationLock)
             {
-                if (_disposed || !ReferenceEquals(_activeDictation, session)) return;
+                if (IsDisposed || !ReferenceEquals(_activeDictation, session)) return;
 
                 if (snap.EngineActiveAny)
                 {
@@ -729,7 +976,7 @@ public sealed class KodaController : IDisposable
                 }
             }
 
-            if (warnWrongMic)
+            if (warnWrongMic && !IsDisposed)
             {
                 KodaLog.Warn("Controller", $"Dictation engine ({session.Engine}) is capturing from a non-VB-CABLE microphone");
                 NoticeRaised?.Invoke(KodaStrings.T(
@@ -737,10 +984,10 @@ public sealed class KodaController : IDisposable
                     "Dictation app is not capturing from CABLE Output. Switch its microphone to CABLE Output in Windows or app settings."));
             }
 
-            if (autoStopLink)
+            if (autoStopLink && !IsDisposed)
             {
                 KodaLog.Info("Controller", $"Dictation engine ({session.Engine}) stopped capturing externally; stopping Koda voice session to stay in sync");
-                _ = _link.StopVoiceAsync();
+                FireAndForget(_link.StopVoiceAsync(), "AutoStopOnDictationInactive");
             }
         }
         finally
@@ -777,31 +1024,41 @@ public sealed class KodaController : IDisposable
     /// </summary>
     internal void OnEtwButtonEvent(ulong address, G9N9NButton button, bool isDown)
     {
-        bool handledFast = TryHandleFastSmartVoice(button, isDown);
+        if (IsDisposed) return;
+        FastVoiceResult fastResult = TryHandleFastSmartVoiceCore(button, isDown);
 
         _dispatcher.BeginInvoke(() =>
         {
+            if (IsDisposed) return;
             RemoteButtonActivity?.Invoke(button, isDown);
 
             if (_mappingPausedForCapture)
             {
-                if (handledFast && isDown) _ = _link.StopVoiceAsync();
+                if (fastResult == FastVoiceResult.Started)
+                {
+                    ClearFastVoiceState();
+                    FireAndForget(_link.StopVoiceAsync(), "StopVoiceAfterCapturePause");
+                }
                 return;
             }
 
-            if (handledFast || !Config.CustomMappingEnabled) return;
+            if (fastResult != FastVoiceResult.None || !Config.CustomMappingEnabled) return;
 
-            var binding = Config.GetOrCreateBinding(button);
+            var binding = _configStore.ReadBinding(button);
             if (isDown) _gestures.HandleDown(binding);
             else _gestures.HandleUp(button);
         });
     }
 
-    internal bool TryHandleFastSmartVoice(G9N9NButton button, bool isDown)
+    internal bool TryHandleFastSmartVoice(G9N9NButton button, bool isDown) =>
+        TryHandleFastSmartVoiceCore(button, isDown) != FastVoiceResult.None;
+
+    private FastVoiceResult TryHandleFastSmartVoiceCore(G9N9NButton button, bool isDown)
     {
+        if (IsDisposed) return FastVoiceResult.None;
         var snap = _fastSnapshot;
         if (!snap.MappingEnabled || _mappingPausedForCapture || !snap.PureSmartVoiceButtons.Contains(button))
-            return false;
+            return FastVoiceResult.None;
 
         long now = Environment.TickCount64;
         if (isDown)
@@ -814,8 +1071,18 @@ public sealed class KodaController : IDisposable
                     _fastVoicePressTick.Remove(button);
                     _fastStopConsumedButtons.Add(button);
                 }
-                _ = _link.StopVoiceAsync();
-                return true;
+                FireAndForget(_link.StopVoiceAsync(), "FastStopVoice");
+                return FastVoiceResult.Stopped;
+            }
+
+            if (phase == VoicePhase.Draining)
+            {
+                lock (_fastLock)
+                {
+                    _fastVoicePressTick.Remove(button);
+                    _fastStopConsumedButtons.Add(button);
+                }
+                return FastVoiceResult.Ignored;
             }
 
             lock (_fastLock)
@@ -823,8 +1090,8 @@ public sealed class KodaController : IDisposable
                 _fastStopConsumedButtons.Remove(button);
                 _fastVoicePressTick[button] = now;
             }
-            _ = _link.StartVoiceAsync($"Button:{button}");
-            return true;
+            FireAndForget(_link.StartVoiceAsync($"Button:{button}"), "FastStartVoice");
+            return FastVoiceResult.Started;
         }
         else
         {
@@ -837,14 +1104,15 @@ public sealed class KodaController : IDisposable
                 hadPress = _fastVoicePressTick.Remove(button, out pressTick);
             }
 
-            if (wasStop || !hadPress) return true;
+            if (wasStop || !hadPress) return FastVoiceResult.Ignored;
 
             long heldMs = now - pressTick;
             if (heldMs >= snap.HoldThresholdMs && _link.Phase is VoicePhase.Streaming or VoicePhase.Opening)
             {
-                _ = _link.StopVoiceAsync();
+                FireAndForget(_link.StopVoiceAsync(), "FastHoldReleaseStopVoice");
+                return FastVoiceResult.Stopped;
             }
-            return true;
+            return FastVoiceResult.Ignored;
         }
     }
 
@@ -877,9 +1145,14 @@ public sealed class KodaController : IDisposable
                 return;
 
             case ActionKind.SmartVoice:
-                if (_link.Phase is VoicePhase.Streaming or VoicePhase.Opening) _ = _link.StopVoiceAsync();
-                else _ = _link.StartVoiceAsync($"Gesture:{button}");
+            {
+                var phase = _link.Phase;
+                if (phase is VoicePhase.Streaming or VoicePhase.Opening)
+                    FireAndForget(_link.StopVoiceAsync(), "GestureStopVoice");
+                else if (phase == VoicePhase.Idle)
+                    FireAndForget(_link.StartVoiceAsync($"Gesture:{button}"), "GestureStartVoice");
                 return;
+            }
 
             case ActionKind.DeleteLine:
                 Win32InputSender.SendDeleteLine();
@@ -949,25 +1222,50 @@ public sealed class KodaController : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _reconnectCts?.Cancel(); } catch { }
-        _reconnectCts?.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+        // 1. Unsubscribe all event sources and stop external input/watcher callbacks first
+        _configStore.Saved -= ApplyConfigToServices;
         if (_bleWatcher != null)
         {
             _bleWatcher.DeviceOsConnected -= OnBleWatcherDeviceOnline;
             _bleWatcher.BluetoothRadioRestored -= OnBleWatcherRadioRestored;
             _bleWatcher.Dispose();
         }
-        _connectWake.Dispose();
-        _gestures.Reset();
-        try { ReleaseDictationIfHeld().Wait(250); } catch { }
-        Win32InputSender.ReleaseAllHeldKeys();
-        _keyGuard.Dispose();
+
+        _etw.ButtonEvent -= OnEtwButtonEvent;
+        _etw.SourceBound -= OnEtwSourceBound;
+        _etw.DeviceDisconnected -= OnEtwDeviceDisconnected;
+        _etw.RedactedPacketDetected -= OnEtwRedactedPacketDetected;
         _etw.UnexpectedStop -= OnEtwUnexpectedStop;
         _etw.Dispose();
+
+        _link.ConnectionChanged -= OnLinkConnectionChanged;
+        _link.PhaseChanged -= OnLinkPhaseChanged;
+        _link.AudioLevelChanged -= OnLinkAudioLevelChanged;
+        _link.VoiceStarted -= OnLinkVoiceStarted;
+        _link.VoiceEnded -= OnLinkVoiceEnded;
+        _link.DiagnosticNotice -= OnLinkDiagnosticNotice;
+        _link.DeviceInfoUpdated -= OnLinkDeviceInfoUpdated;
+
+        // 2. Cancel background connection loop and let it exit before disposing its synchronization primitives
+        try { _reconnectCts?.Cancel(); } catch { }
+        try { if (_connectWake.CurrentCount == 0) _connectWake.Release(); } catch { }
+        try { _connectionLoopTask?.Wait(500); } catch { }
+        _connectionLoopTask = null;
+
+        // 3. Reset gesture timers and drain dictation queue before disposing key injector and guard
+        ResetGestureAndFastState();
+        try { ReleaseDictationIfHeld().Wait(1500); } catch { }
+        Win32InputSender.ReleaseAllHeldKeys();
+
+        _keyGuard.Dispose();
         _link.Dispose();
         _keyInjector.Dispose();
         _audioSink.Dispose();
+        _connectWake.Dispose();
+        _connectOpsLock.Dispose();
+        _reconnectCts?.Dispose();
+        _reconnectCts = null;
     }
 }

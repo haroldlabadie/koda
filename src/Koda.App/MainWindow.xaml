@@ -40,22 +40,31 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Brand Wordmark + Hardware Pill -->
-                <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
-                    <Image x:Name="BrandLogo"
-                           Source="pack://application:,,,/Assets/koda-256.png"
-                           Width="20" Height="20"
-                           RenderOptions.BitmapScalingMode="HighQuality"
-                           Margin="0,0,8,0"
-                           VerticalAlignment="Center" />
-                    <TextBlock Text="KODA"
-                               FontFamily="{StaticResource DisplayFont}"
-                               FontSize="13.5"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource InkPrimary}"
+                <!-- Brand Wordmark + Hardware Pill (left-aligned Grid shrinks status pill before ever overflowing center nav) -->
+                <Grid Grid.Column="0" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,10,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Image x:Name="BrandLogo"
+                               Source="pack://application:,,,/Assets/koda-256.png"
+                               Width="20" Height="20"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               Margin="0,0,8,0"
                                VerticalAlignment="Center" />
-                    <TextBlock Text="·" Margin="8,0" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" />
+                        <TextBlock Text="KODA"
+                                   FontFamily="{StaticResource DisplayFont}"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource InkPrimary}"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Text="·" Margin="8,0" Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center" />
+                    </StackPanel>
                     <Border x:Name="HeaderStatusPill"
+                            Grid.Column="1"
+                            HorizontalAlignment="Left"
                             Background="{DynamicResource BgSurface}"
                             BorderBrush="{DynamicResource BorderHairline}"
                             BorderThickness="1"
@@ -80,6 +89,7 @@
                         </Grid>
                     </Border>
                     <Border x:Name="HeaderRecordingPill"
+                            Grid.Column="2"
                             Visibility="Collapsed"
                             Background="{DynamicResource AccentDimBrush}"
                             BorderBrush="{DynamicResource AccentBrush}"
@@ -87,6 +97,7 @@
                             CornerRadius="12"
                             Padding="8,3"
                             Margin="6,0,0,0"
+                            WindowChrome.IsHitTestVisibleInChrome="True"
                             ToolTip="正在采集遥控器语音">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,5,0" />
@@ -95,7 +106,7 @@
                                        Foreground="{DynamicResource AccentChipInk}" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
-                </StackPanel>
+                </Grid>
 
                 <!-- Segmented Navigation (strictly centered, never shifted by left badges) -->
                 <Border x:Name="HeaderNavPill"
@@ -362,6 +373,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="LblVoiceShortcut" Text="输入法快捷键" Style="{StaticResource FieldLabel}" />
                                         <TextBox x:Name="BoxDictationShortcut" Grid.Column="1" Style="{StaticResource StudioTextBox}"
+                                                 InputMethod.IsInputMethodEnabled="False"
                                                  ctrl:TextBoxAssist.Placeholder="点击此处按住组合键（如 Ctrl+Shift+Win）松手录入，Backspace 清空"
                                                  ToolTip="点击输入框，按住输入法的语音快捷键（如 Ctrl+Shift+Win）松手即可录入，按 Backspace 清空"
                                                  PreviewKeyDown="OnDictationShortcutKeyDown" PreviewKeyUp="OnDictationShortcutKeyUp"
@@ -412,12 +424,16 @@
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Ellipse x:Name="GainAdviceDot" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                                <TextBlock x:Name="TextGainAdvice" Text="录音后将根据实际音量自动给出增益建议"
+                                            <Grid Grid.Column="0" VerticalAlignment="Center">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Ellipse x:Name="GainAdviceDot" Grid.Column="0" Width="6" Height="6" Fill="{DynamicResource InkMuted}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="TextGainAdvice" Grid.Column="1" Text="录音后将根据实际音量自动给出增益建议"
                                                            FontSize="11.5" Foreground="{DynamicResource InkMuted}"
                                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                            </StackPanel>
+                                            </Grid>
                                             <Button x:Name="BtnApplyGainAdvice" Grid.Column="1" Content="应用"
                                                     Style="{StaticResource GhostButton}" Height="26" Padding="10,0" FontSize="11.5"
                                                     Margin="10,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,6 +18,7 @@ using Koda.Core.Interfaces;
 using Koda.Core.Localization;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
+using Koda.Windows.Input;
 using Koda.Windows.Integration;
 using Brush = System.Windows.Media.Brush;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
@@ -36,35 +38,66 @@ public partial class MainWindow : Window
         public override string ToString() => Label;
     }
 
+    private readonly struct UiEventSuppressionScope(MainWindow owner) : IDisposable
+    {
+        public void Dispose() => owner._suppressUiEventsDepth = Math.Max(0, owner._suppressUiEventsDepth - 1);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    private const int SM_CXSIZEFRAME = 32;
+    private const int SM_CXPADDEDBORDER = 92;
+
     private readonly KodaController _controller;
     private readonly DispatcherTimer _noticeTimer;
     private readonly ShortcutRecorder _shortcutRecorder = new();
-    private bool _suppressUiEvents;
+    private int _suppressUiEventsDepth;
     private bool _forceClose;
+    private bool _isClosed;
+    private bool _reconnectBusy;
     private bool _mockPreviewMode;
     private double? _pendingRecommendedGainDb;
+    private int _logRefreshScheduled;
+    private int _audioLevelScheduled;
+    private int _pendingAudioLevelBits;
+
+    private bool SuppressingUiEvents => _suppressUiEventsDepth > 0;
+
+    private UiEventSuppressionScope SuppressUiEvents()
+    {
+        _suppressUiEventsDepth++;
+        return new UiEventSuppressionScope(this);
+    }
 
     public event Action? ExitRequested;
 
     public MainWindow(KodaController controller)
     {
         _controller = controller;
-        _suppressUiEvents = true;
-        InitializeComponent();
+        using (SuppressUiEvents())
+        {
+            InitializeComponent();
 
-        _noticeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        _noticeTimer.Tick += (_, _) => { _noticeTimer.Stop(); NoticeBanner.Visibility = Visibility.Collapsed; };
+            System.Windows.DataObject.AddPastingHandler(BoxDictationShortcut, OnShortcutBoxPasting);
+            System.Windows.DataObject.AddPastingHandler(ParamSingle, OnShortcutBoxPasting);
+            System.Windows.DataObject.AddPastingHandler(ParamDouble, OnShortcutBoxPasting);
+            System.Windows.DataObject.AddPastingHandler(ParamLong, OnShortcutBoxPasting);
 
-        KodaStrings.Apply(_controller.Config.Language);
-        PopulateDropdowns();
-        BindControllerEvents();
-        ApplyLocalization();
-        LoadConfigIntoUi();
-        SelectButton(G9N9NButton.Netflix);
-        UpdateThemeUi(ThemeManager.CurrentTheme);
-        UpdateLanguageUi(KodaStrings.CurrentLanguage);
-        RefreshStatusUi();
-        RefreshLogTail();
+            _noticeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            _noticeTimer.Tick += (_, _) => { _noticeTimer.Stop(); NoticeBanner.Visibility = Visibility.Collapsed; };
+
+            KodaStrings.Apply(_controller.Config.Language);
+            PopulateDropdowns();
+            BindControllerEvents();
+            ApplyLocalization();
+            LoadConfigIntoUi();
+            SelectButton(G9N9NButton.Netflix);
+            UpdateThemeUi(ThemeManager.CurrentTheme);
+            UpdateLanguageUi(KodaStrings.CurrentLanguage);
+            RefreshStatusUi();
+            RefreshLogTail();
+        }
     }
 
     public void ForceExit()
@@ -183,6 +216,7 @@ public partial class MainWindow : Window
     {
         RemoteCanvas.ButtonSelected += OnRemoteCanvasButtonSelected;
         StateChanged += OnWindowStateChanged;
+        IsVisibleChanged += OnWindowVisibilityChanged;
         ThemeManager.ThemeChanged += OnThemeChanged;
         KodaStrings.LanguageChanged += OnLanguageChanged;
 
@@ -199,6 +233,7 @@ public partial class MainWindow : Window
     {
         RemoteCanvas.ButtonSelected -= OnRemoteCanvasButtonSelected;
         StateChanged -= OnWindowStateChanged;
+        IsVisibleChanged -= OnWindowVisibilityChanged;
         ThemeManager.ThemeChanged -= OnThemeChanged;
         KodaStrings.LanguageChanged -= OnLanguageChanged;
 
@@ -211,42 +246,127 @@ public partial class MainWindow : Window
         KodaLog.EntryAdded -= OnLogEntryAdded;
     }
 
-    private void OnControllerStateChanged() => Dispatcher.BeginInvoke(RefreshStatusUi);
-    private void OnControllerConnectionChanged(bool connected, string detail) => Dispatcher.BeginInvoke(() =>
+    private void OnWindowVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        RefreshStatusUi();
-        if (!connected && _controller.Link.ConnectionState == ConnectionState.Error && !string.IsNullOrWhiteSpace(detail))
-            ShowNotice(KodaStrings.T($"遥控器连接故障：{detail}", $"Remote connection error: {detail}"));
-    });
-    private void OnControllerRemoteButtonActivity(G9N9NButton btn, bool down) => Dispatcher.BeginInvoke(() => RemoteCanvas.SetButtonPressed(btn, down));
-    private void OnControllerAudioLevelChanged(float lvl) => Dispatcher.BeginInvoke(() =>
+        if (!_isClosed && IsVisible && WindowState != WindowState.Minimized && !_mockPreviewMode && ViewDiag.Visibility == Visibility.Visible)
+        {
+            RefreshLogTail(force: true);
+        }
+    }
+
+    private void OnControllerStateChanged()
     {
-        double maxW = LiveLevelTrack.ActualWidth > 0 ? LiveLevelTrack.ActualWidth : 108;
-        LiveLevelFill.Width = Math.Clamp(lvl, 0f, 1f) * maxW;
-    });
-    private void OnControllerVoicePhaseChanged(VoicePhase phase) => Dispatcher.BeginInvoke(() => OnVoicePhaseUpdated(phase));
-    private void OnControllerNoticeRaised(string msg) => Dispatcher.BeginInvoke(() => ShowNotice(msg));
-    private void OnLogEntryAdded(LogEntry _) => Dispatcher.BeginInvoke(() => RefreshLogTail(force: false));
+        if (_isClosed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isClosed) RefreshStatusUi();
+        });
+    }
+
+    private void OnControllerConnectionChanged(bool connected, string detail)
+    {
+        if (_isClosed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosed) return;
+            RefreshStatusUi();
+            if (!connected && _controller.Link.ConnectionState == ConnectionState.Error && !string.IsNullOrWhiteSpace(detail))
+                ShowNotice(KodaStrings.T($"遥控器连接故障：{detail}", $"Remote connection error: {detail}"));
+        });
+    }
+
+    private void OnControllerRemoteButtonActivity(G9N9NButton btn, bool down)
+    {
+        if (_isClosed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isClosed) RemoteCanvas.SetButtonPressed(btn, down);
+        });
+    }
+
+    private void OnControllerAudioLevelChanged(float lvl)
+    {
+        if (_isClosed) return;
+        Volatile.Write(ref _pendingAudioLevelBits, BitConverter.SingleToInt32Bits(lvl));
+        if (Interlocked.Exchange(ref _audioLevelScheduled, 1) != 0) return;
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+        {
+            Interlocked.Exchange(ref _audioLevelScheduled, 0);
+            if (_isClosed || !IsVisible || WindowState == WindowState.Minimized) return;
+            if (_controller.Link.Phase is not (VoicePhase.Streaming or VoicePhase.Draining))
+                return;
+
+            float latest = BitConverter.Int32BitsToSingle(Volatile.Read(ref _pendingAudioLevelBits));
+            double maxW = LiveLevelTrack.ActualWidth > 0 ? LiveLevelTrack.ActualWidth : 108;
+            LiveLevelFill.Width = Math.Clamp(latest, 0f, 1f) * maxW;
+        });
+    }
+
+    private void OnControllerVoicePhaseChanged(VoicePhase phase)
+    {
+        if (_isClosed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isClosed) OnVoicePhaseUpdated(phase);
+        });
+    }
+
+    private void OnControllerNoticeRaised(string msg)
+    {
+        if (_isClosed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isClosed) ShowNotice(msg);
+        });
+    }
+
+    private void OnLogEntryAdded(LogEntry _)
+    {
+        if (_isClosed) return;
+        if (Interlocked.Exchange(ref _logRefreshScheduled, 1) != 0) return;
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref _logRefreshScheduled, 0);
+            if (_isClosed || _mockPreviewMode) return;
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
+            RefreshLogTail(force: false);
+        });
+    }
 
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
         // Compensate for Windows invisible resize border when WindowStyle=None is maximized
         if (WindowState == WindowState.Maximized)
         {
-            RootFrame.Margin = new Thickness(7);
+            double dpiX = 1.0, dpiY = 1.0;
+            if (PresentationSource.FromVisual(this)?.CompositionTarget is { } ct)
+            {
+                dpiX = ct.TransformToDevice.M11;
+                dpiY = ct.TransformToDevice.M22;
+            }
+            int framePx = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            double padX = framePx > 0 ? framePx / dpiX : 7.0;
+            double padY = framePx > 0 ? framePx / dpiY : 7.0;
+            RootFrame.Margin = new Thickness(padX, padY, padX, padY);
             RootFrame.BorderThickness = new Thickness(0);
         }
         else
         {
             RootFrame.Margin = new Thickness(0);
             RootFrame.BorderThickness = new Thickness(1);
+            if (WindowState == WindowState.Normal && IsVisible && !_isClosed && !_mockPreviewMode && ViewDiag.Visibility == Visibility.Visible)
+                RefreshLogTail(force: true);
         }
     }
 
     private void OnThemeChanged(AppThemeMode mode)
     {
+        if (_isClosed) return;
         Dispatcher.BeginInvoke(() =>
         {
+            if (_isClosed) return;
             UpdateThemeUi(mode);
             if (_mockPreviewMode) ApplyMockPreviewVisuals();
             else RefreshStatusUi();
@@ -262,26 +382,28 @@ public partial class MainWindow : Window
             ? KodaStrings.T("切换为深色主题", "Switch to Dark theme")
             : KodaStrings.T("切换为浅色主题", "Switch to Light theme");
 
-        bool prev = _suppressUiEvents;
-        _suppressUiEvents = true;
-        RadioThemeDark.IsChecked = !isLight;
-        RadioThemeLight.IsChecked = isLight;
-        _suppressUiEvents = prev;
+        using (SuppressUiEvents())
+        {
+            RadioThemeDark.IsChecked = !isLight;
+            RadioThemeLight.IsChecked = isLight;
+        }
     }
 
     private void UpdateLanguageUi(AppLanguage language)
     {
-        bool prev = _suppressUiEvents;
-        _suppressUiEvents = true;
-        RadioLangZh.IsChecked = language == AppLanguage.ZhCn;
-        RadioLangEn.IsChecked = language == AppLanguage.EnUs;
-        _suppressUiEvents = prev;
+        using (SuppressUiEvents())
+        {
+            RadioLangZh.IsChecked = language == AppLanguage.ZhCn;
+            RadioLangEn.IsChecked = language == AppLanguage.EnUs;
+        }
     }
 
     private void OnLanguageChanged(AppLanguage language)
     {
+        if (_isClosed) return;
         Dispatcher.BeginInvoke(() =>
         {
+            if (_isClosed) return;
             UpdateLanguageUi(language);
             ApplyLocalization();
             if (_mockPreviewMode) ApplyMockPreviewVisuals();
@@ -291,7 +413,7 @@ public partial class MainWindow : Window
 
     private void OnLanguageRadioChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         var next = RadioLangEn.IsChecked == true ? AppLanguage.EnUs : AppLanguage.ZhCn;
         _controller.ConfigStore.Update(c => c.Language = next);
         KodaStrings.Apply(next);
@@ -386,9 +508,7 @@ public partial class MainWindow : Window
         LblLogTitle.Text = KodaStrings.T("运行日志", "LIVE LOG");
 
         // Refresh dropdown item labels & re-select current values cleanly
-        bool prev = _suppressUiEvents;
-        _suppressUiEvents = true;
-        try
+        using (SuppressUiEvents())
         {
             PopulateDropdowns();
             var cfg = _controller.Config;
@@ -397,19 +517,14 @@ public partial class MainWindow : Window
             SelectChoice(ComboTriggerStyle, cfg.Voice.TriggerStyle);
             SelectChoice(ComboAutoStop, cfg.Voice.AutoStopMinutes);
             SelectButton(RemoteCanvas.SelectedButton);
-            RemoteCanvas.UpdateFromConfig(cfg);
+            RemoteCanvas.UpdateFromConfig(_controller.ConfigStore.ReadBindingsSnapshot());
             RefreshGainAdviceUi();
-        }
-        finally
-        {
-            _suppressUiEvents = prev;
         }
     }
 
     private void LoadConfigIntoUi()
     {
-        _suppressUiEvents = true;
-        try
+        using (SuppressUiEvents())
         {
             var cfg = _controller.Config;
             ToggleMapping.IsChecked = cfg.CustomMappingEnabled;
@@ -418,20 +533,16 @@ public partial class MainWindow : Window
             SelectChoice(ComboEngine, cfg.Voice.Engine);
             SelectChoice(ComboTriggerStyle, cfg.Voice.TriggerStyle);
             BoxDictationShortcut.Text = cfg.Voice.Shortcut;
-            SliderGain.Value = Math.Clamp(cfg.Voice.GainDb, -6, 24);
-            LabelGainValue.Text = FormatGain(cfg.Voice.GainDb);
-            SliderHoldMs.Value = Math.Clamp(cfg.Voice.HoldThresholdMs, 300, 1000);
-            LabelHoldValue.Text = $"{cfg.Voice.HoldThresholdMs} ms";
+            SliderGain.Value = Math.Clamp(Math.Round(cfg.Voice.GainDb), SliderGain.Minimum, SliderGain.Maximum);
+            LabelGainValue.Text = FormatGain(SliderGain.Value);
+            SliderHoldMs.Value = Math.Clamp(cfg.Voice.HoldThresholdMs, SliderHoldMs.Minimum, SliderHoldMs.Maximum);
+            LabelHoldValue.Text = $"{Math.Round(SliderHoldMs.Value):0} ms";
             SelectChoice(ComboAutoStop, cfg.Voice.AutoStopMinutes);
             ToggleSilentHeal.IsChecked = cfg.Voice.AutoRecoverSilentStream;
             ToggleStartup.IsChecked = StartupRegistry.IsEnabled();
             ToggleTrayClose.IsChecked = cfg.MinimizeToTrayOnClose;
             UpdateCloseButtonTooltip(cfg.MinimizeToTrayOnClose);
-            RemoteCanvas.UpdateFromConfig(cfg);
-        }
-        finally
-        {
-            _suppressUiEvents = false;
+            RemoteCanvas.UpdateFromConfig(_controller.ConfigStore.ReadBindingsSnapshot());
         }
     }
 
@@ -445,10 +556,19 @@ public partial class MainWindow : Window
         SelectButton(button);
     }
 
+    private bool IsShortcutCaptureBox(IInputElement? element) =>
+        element == BoxDictationShortcut || (element is TextBox tb && Equals(tb.Tag, "shortcut"));
+
     private void SelectButton(G9N9NButton button)
     {
-        _suppressUiEvents = true;
-        try
+        _shortcutRecorder.Reset();
+        if (Keyboard.FocusedElement is TextBox focused &&
+            (focused == ParamSingle || focused == ParamDouble || focused == ParamLong))
+        {
+            Keyboard.ClearFocus();
+        }
+
+        using (SuppressUiEvents())
         {
             RemoteCanvas.SelectedButton = button;
             SelectedBtnTitle.Text = G9N9NProtocol.DisplayName(button);
@@ -457,21 +577,19 @@ public partial class MainWindow : Window
             {
                 PanelAssistantInfo.Visibility = Visibility.Visible;
                 PanelButtonEditor.Visibility = Visibility.Collapsed;
+                _controller.IsMappingPausedForCapture = IsShortcutCaptureBox(Keyboard.FocusedElement);
                 return;
             }
 
             PanelAssistantInfo.Visibility = Visibility.Collapsed;
             PanelButtonEditor.Visibility = Visibility.Visible;
 
-            var binding = _controller.Config.GetOrCreateBinding(button);
+            var binding = _controller.ConfigStore.ReadBinding(button);
 
             SelectActionCombo(ComboSingle, ParamSingle, binding.SingleClick);
             SelectActionCombo(ComboDouble, ParamDouble, binding.DoubleClick);
             SelectActionCombo(ComboLong, ParamLong, binding.LongPress);
-        }
-        finally
-        {
-            _suppressUiEvents = false;
+            _controller.IsMappingPausedForCapture = IsShortcutCaptureBox(Keyboard.FocusedElement);
         }
     }
 
@@ -492,6 +610,7 @@ public partial class MainWindow : Window
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Shortcut ?? string.Empty;
                 box.Tag = "shortcut";
+                InputMethod.SetIsInputMethodEnabled(box, false);
                 TextBoxAssist.SetPlaceholder(box, KodaStrings.T("点击后按下组合键，如 Ctrl+Shift+K（Backspace 清空）", "Click and press shortcut, e.g. Ctrl+Shift+K (Backspace to clear)"));
                 box.ToolTip = KodaStrings.T("点击此处后直接按下组合键，例如 Ctrl+Shift+K（按 Backspace 清空）", "Click here and press a shortcut chord, e.g. Ctrl+Shift+K (Backspace to clear)");
                 break;
@@ -499,6 +618,7 @@ public partial class MainWindow : Window
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Text ?? string.Empty;
                 box.Tag = "text";
+                InputMethod.SetIsInputMethodEnabled(box, true);
                 TextBoxAssist.SetPlaceholder(box, KodaStrings.T("输入按下后要自动键入的文本…", "Enter text to type when triggered…"));
                 box.ToolTip = KodaStrings.T("输入要自动键入的文本内容", "Text to insert automatically");
                 break;
@@ -506,6 +626,7 @@ public partial class MainWindow : Window
                 box.Visibility = Visibility.Visible;
                 box.Text = spec.Url ?? string.Empty;
                 box.Tag = "url";
+                InputMethod.SetIsInputMethodEnabled(box, true);
                 TextBoxAssist.SetPlaceholder(box, KodaStrings.T("输入 https:// 开头的网址…", "Enter URL starting with https://…"));
                 box.ToolTip = KodaStrings.T("输入 https:// 开头的网址", "URL starting with https://");
                 break;
@@ -513,6 +634,7 @@ public partial class MainWindow : Window
                 box.Visibility = Visibility.Collapsed;
                 box.Text = string.Empty;
                 box.Tag = null;
+                InputMethod.SetIsInputMethodEnabled(box, true);
                 TextBoxAssist.SetPlaceholder(box, string.Empty);
                 break;
         }
@@ -520,17 +642,30 @@ public partial class MainWindow : Window
 
     private void OnBindingComboChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         SaveCurrentButtonBinding(updateParamVisibility: true);
     }
 
     private void OnBindingParamChanged(object sender, TextChangedEventArgs e)
     {
-        if (_suppressUiEvents) return;
-        SaveCurrentButtonBinding(updateParamVisibility: false);
+        if (SuppressingUiEvents) return;
+        if (sender is TextBox tb)
+        {
+            if (Equals(tb.Tag, "shortcut"))
+            {
+                string trimmed = tb.Text.Trim();
+                if (!string.IsNullOrEmpty(trimmed) && !Win32InputSender.TryParseShortcut(trimmed, out _, out _))
+                    return;
+            }
+            SaveCurrentButtonBinding(updateParamVisibility: false, changedParamBox: tb);
+        }
+        else
+        {
+            SaveCurrentButtonBinding(updateParamVisibility: false);
+        }
     }
 
-    private void SaveCurrentButtonBinding(bool updateParamVisibility)
+    private void SaveCurrentButtonBinding(bool updateParamVisibility, TextBox? changedParamBox = null)
     {
         var btn = RemoteCanvas.SelectedButton;
         if (btn == G9N9NButton.Assistant) return;
@@ -539,34 +674,48 @@ public partial class MainWindow : Window
         var dKind = (ComboDouble.SelectedItem as ActionItem)?.Kind ?? ActionKind.None;
         var lKind = (ComboLong.SelectedItem as ActionItem)?.Kind ?? ActionKind.None;
 
+        bool readSingle = !updateParamVisibility && (changedParamBox == null || changedParamBox == ParamSingle);
+        bool readDouble = !updateParamVisibility && (changedParamBox == null || changedParamBox == ParamDouble);
+        bool readLong = !updateParamVisibility && (changedParamBox == null || changedParamBox == ParamLong);
+
         _controller.ConfigStore.Update(cfg =>
         {
             var binding = cfg.GetOrCreateBinding(btn);
-            binding.SingleClick = BuildSpec(sKind, ParamSingle, binding.SingleClick, updateParamVisibility);
-            binding.DoubleClick = BuildSpec(dKind, ParamDouble, binding.DoubleClick, updateParamVisibility);
-            binding.LongPress = BuildSpec(lKind, ParamLong, binding.LongPress, updateParamVisibility);
+            binding.SingleClick = BuildSpec(sKind, ParamSingle, binding.SingleClick, preservePreviousValue: !readSingle);
+            binding.DoubleClick = BuildSpec(dKind, ParamDouble, binding.DoubleClick, preservePreviousValue: !readDouble);
+            binding.LongPress = BuildSpec(lKind, ParamLong, binding.LongPress, preservePreviousValue: !readLong);
         });
 
-        var updated = _controller.Config.GetOrCreateBinding(btn);
         if (updateParamVisibility)
         {
-            _suppressUiEvents = true;
-            UpdateParamBox(ParamSingle, updated.SingleClick);
-            UpdateParamBox(ParamDouble, updated.DoubleClick);
-            UpdateParamBox(ParamLong, updated.LongPress);
-            _suppressUiEvents = false;
+            var updated = _controller.ConfigStore.ReadBinding(btn);
+            using (SuppressUiEvents())
+            {
+                UpdateParamBox(ParamSingle, updated.SingleClick);
+                UpdateParamBox(ParamDouble, updated.DoubleClick);
+                UpdateParamBox(ParamLong, updated.LongPress);
+            }
+            _controller.IsMappingPausedForCapture = IsShortcutCaptureBox(Keyboard.FocusedElement);
         }
 
-        RemoteCanvas.UpdateFromConfig(_controller.Config);
+        RemoteCanvas.UpdateFromConfig(_controller.ConfigStore.ReadBindingsSnapshot());
     }
 
-    private static ActionSpec BuildSpec(ActionKind kind, TextBox box, ActionSpec prev, bool kindChanged)
+    private static ActionSpec BuildSpec(ActionKind kind, TextBox box, ActionSpec prev, bool preservePreviousValue)
     {
         var spec = new ActionSpec { Kind = kind };
-        if (kind == ActionKind.CustomShortcut) spec.Shortcut = kindChanged ? prev.Shortcut : box.Text.Trim();
-        else if (kind == ActionKind.TextSnippet) spec.Text = kindChanged ? prev.Text : box.Text;
-        else if (kind == ActionKind.OpenUrl) spec.Url = kindChanged ? prev.Url : box.Text.Trim();
+        if (kind == ActionKind.CustomShortcut) spec.Shortcut = preservePreviousValue ? prev.Shortcut : box.Text.Trim();
+        else if (kind == ActionKind.TextSnippet) spec.Text = preservePreviousValue ? prev.Text : box.Text;
+        else if (kind == ActionKind.OpenUrl) spec.Url = preservePreviousValue ? prev.Url : box.Text.Trim();
         return spec;
+    }
+
+    private void OnShortcutBoxPasting(object sender, DataObjectPastingEventArgs e)
+    {
+        if (sender == BoxDictationShortcut || (sender is TextBox tb && Equals(tb.Tag, "shortcut")))
+        {
+            e.CancelCommand();
+        }
     }
 
     private void OnShortcutBoxGotFocus(object sender, KeyboardFocusChangedEventArgs e)
@@ -584,10 +733,25 @@ public partial class MainWindow : Window
         _controller.IsMappingPausedForCapture = false;
         if (sender == BoxDictationShortcut)
         {
-            bool prev = _suppressUiEvents;
-            _suppressUiEvents = true;
-            BoxDictationShortcut.Text = _controller.Config.Voice.Shortcut ?? string.Empty;
-            _suppressUiEvents = prev;
+            using (SuppressUiEvents())
+            {
+                BoxDictationShortcut.Text = _controller.Config.Voice.Shortcut ?? string.Empty;
+            }
+        }
+        else if (sender is TextBox tb && Equals(tb.Tag, "shortcut"))
+        {
+            var binding = _controller.ConfigStore.ReadBinding(RemoteCanvas.SelectedButton);
+            string saved = tb == ParamSingle
+                ? binding.SingleClick.Shortcut ?? string.Empty
+                : tb == ParamDouble
+                    ? binding.DoubleClick.Shortcut ?? string.Empty
+                    : tb == ParamLong
+                        ? binding.LongPress.Shortcut ?? string.Empty
+                        : string.Empty;
+            using (SuppressUiEvents())
+            {
+                tb.Text = saved;
+            }
         }
     }
 
@@ -615,40 +779,53 @@ public partial class MainWindow : Window
 
     private void HandleShortcutKeyDown(TextBox box, KeyEventArgs e, bool persistDictation)
     {
-        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key is Key.Back or Key.Delete)
+        Key key = e.Key switch
+        {
+            Key.System => e.SystemKey,
+            Key.ImeProcessed => e.ImeProcessedKey,
+            _ => e.Key
+        };
+
+        if (key is Key.Back or Key.Delete && Keyboard.Modifiers == ModifierKeys.None)
         {
             _shortcutRecorder.Reset();
-            bool prev = _suppressUiEvents;
-            _suppressUiEvents = true;
-            box.Text = string.Empty;
-            _suppressUiEvents = prev;
+            using (SuppressUiEvents())
+            {
+                box.Text = string.Empty;
+            }
             if (persistDictation) _controller.ConfigStore.Update(c => c.Voice.Shortcut = string.Empty);
-            else SaveCurrentButtonBinding(updateParamVisibility: false);
+            else SaveCurrentButtonBinding(updateParamVisibility: false, changedParamBox: box);
             e.Handled = true;
             return;
         }
 
-        if (_shortcutRecorder.OnKeyDown(e.Key, e.SystemKey, Keyboard.Modifiers, out string? preview, out string? committed))
+        if (_shortcutRecorder.OnKeyDown(
+                e.Key,
+                e.SystemKey,
+                Keyboard.Modifiers,
+                out string? preview,
+                out string? committed,
+                isRepeat: e.IsRepeat,
+                imeProcessedKey: e.ImeProcessedKey))
         {
             if (committed != null)
             {
-                bool prev = _suppressUiEvents;
-                _suppressUiEvents = true;
-                box.Text = committed;
-                box.CaretIndex = committed.Length;
-                _suppressUiEvents = prev;
+                using (SuppressUiEvents())
+                {
+                    box.Text = committed;
+                    box.CaretIndex = committed.Length;
+                }
                 if (persistDictation) _controller.ConfigStore.Update(c => c.Voice.Shortcut = committed);
-                else SaveCurrentButtonBinding(updateParamVisibility: false);
+                else SaveCurrentButtonBinding(updateParamVisibility: false, changedParamBox: box);
             }
             else if (preview != null)
             {
                 // Show live held-modifier preview without prematurely saving partial chord
-                bool prev = _suppressUiEvents;
-                _suppressUiEvents = true;
-                box.Text = preview;
-                box.CaretIndex = preview.Length;
-                _suppressUiEvents = prev;
+                using (SuppressUiEvents())
+                {
+                    box.Text = preview;
+                    box.CaretIndex = preview.Length;
+                }
             }
             e.Handled = true;
         }
@@ -656,18 +833,18 @@ public partial class MainWindow : Window
 
     private void HandleShortcutKeyUp(TextBox box, KeyEventArgs e, bool persistDictation)
     {
-        if (_shortcutRecorder.OnKeyUp(e.Key, e.SystemKey, out string? committed) && committed != null)
+        if (_shortcutRecorder.OnKeyUp(e.Key, e.SystemKey, out string? committed, imeProcessedKey: e.ImeProcessedKey) && committed != null)
         {
-            bool prev = _suppressUiEvents;
-            _suppressUiEvents = true;
-            box.Text = committed;
-            box.CaretIndex = committed.Length;
-            _suppressUiEvents = prev;
+            using (SuppressUiEvents())
+            {
+                box.Text = committed;
+                box.CaretIndex = committed.Length;
+            }
 
             if (persistDictation)
                 _controller.ConfigStore.Update(c => c.Voice.Shortcut = committed);
             else
-                SaveCurrentButtonBinding(updateParamVisibility: false);
+                SaveCurrentButtonBinding(updateParamVisibility: false, changedParamBox: box);
 
             e.Handled = true;
         }
@@ -675,9 +852,13 @@ public partial class MainWindow : Window
 
     private void OnDictationShortcutTextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         string text = BoxDictationShortcut.Text.Trim();
-        if (!string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text))
+        {
+            _controller.ConfigStore.Update(c => c.Voice.Shortcut = string.Empty);
+        }
+        else if (Win32InputSender.TryParseShortcut(text, out _, out _))
         {
             _controller.ConfigStore.Update(c => c.Voice.Shortcut = text);
         }
@@ -691,7 +872,7 @@ public partial class MainWindow : Window
 
     private void OnThemeRadioChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         var next = RadioThemeLight.IsChecked == true ? AppThemeMode.Light : AppThemeMode.Dark;
         ApplyAndPersistTheme(next);
     }
@@ -704,14 +885,14 @@ public partial class MainWindow : Window
 
     private void OnNativeVoiceModeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         if (ComboNativeVoiceMode.SelectedItem is ChoiceItem<NativeVoiceMode> item)
             _controller.ConfigStore.Update(c => c.Voice.NativeVoiceMode = item.Value);
     }
 
     private void OnMappingToggleChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         bool enabled = ToggleMapping.IsChecked == true;
         _controller.ConfigStore.Update(c => c.CustomMappingEnabled = enabled);
         ApplyMappingEditorState(enabled);
@@ -726,14 +907,14 @@ public partial class MainWindow : Window
     private void OnResetBindingsClick(object sender, RoutedEventArgs e)
     {
         _controller.ResetBindingsToDefault();
-        RemoteCanvas.UpdateFromConfig(_controller.Config);
+        RemoteCanvas.UpdateFromConfig(_controller.ConfigStore.ReadBindingsSnapshot());
         SelectButton(RemoteCanvas.SelectedButton);
         ShowNotice(KodaStrings.T("已恢复默认按键映射", "Button mappings reset to defaults"));
     }
 
     private void OnVoiceSettingChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
 
         if (sender == ComboEngine && ComboEngine.SelectedItem is ChoiceItem<DictationEngine> eng)
         {
@@ -759,10 +940,11 @@ public partial class MainWindow : Window
                 if (presetStyle.HasValue) c.Voice.TriggerStyle = presetStyle.Value;
             });
 
-            _suppressUiEvents = true;
-            BoxDictationShortcut.Text = _controller.Config.Voice.Shortcut;
-            SelectChoice(ComboTriggerStyle, _controller.Config.Voice.TriggerStyle);
-            _suppressUiEvents = false;
+            using (SuppressUiEvents())
+            {
+                BoxDictationShortcut.Text = _controller.Config.Voice.Shortcut;
+                SelectChoice(ComboTriggerStyle, _controller.Config.Voice.TriggerStyle);
+            }
             return;
         }
 
@@ -778,7 +960,7 @@ public partial class MainWindow : Window
         if (LabelGainValue == null) return;
         double db = Math.Round(e.NewValue);
         LabelGainValue.Text = FormatGain(db);
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         _controller.ConfigStore.Update(c => c.Voice.GainDb = db);
         RefreshGainAdviceUi();
     }
@@ -837,13 +1019,13 @@ public partial class MainWindow : Window
         if (LabelHoldValue == null) return;
         int ms = (int)Math.Round(e.NewValue);
         LabelHoldValue.Text = $"{ms} ms";
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         _controller.ConfigStore.Update(c => c.Voice.HoldThresholdMs = ms);
     }
 
     private void OnVoiceSwitchChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         _controller.ConfigStore.Update(c =>
         {
             c.Voice.AutoRecoverSilentStream = ToggleSilentHeal.IsChecked == true;
@@ -852,16 +1034,16 @@ public partial class MainWindow : Window
 
     private void OnSystemSwitchChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressUiEvents) return;
+        if (SuppressingUiEvents) return;
         if (sender == ToggleStartup)
         {
             bool target = ToggleStartup.IsChecked == true;
             if (!_controller.ApplyStartupSetting(target))
             {
-                bool prev = _suppressUiEvents;
-                _suppressUiEvents = true;
-                ToggleStartup.IsChecked = StartupRegistry.IsEnabled();
-                _suppressUiEvents = prev;
+                using (SuppressUiEvents())
+                {
+                    ToggleStartup.IsChecked = StartupRegistry.IsEnabled();
+                }
             }
         }
         else if (sender == ToggleTrayClose)
@@ -927,7 +1109,7 @@ public partial class MainWindow : Window
         PhaseDot.Visibility = recording ? Visibility.Visible : Visibility.Collapsed;
         PhaseDot.Fill = Res("AccentBrush");
         LiveLevelTrack.Visibility = recording || draining ? Visibility.Visible : Visibility.Hidden;
-        if (!recording && !draining) LiveLevelFill.Width = 0;
+        if (phase is VoicePhase.Idle or VoicePhase.Opening) LiveLevelFill.Width = 0;
     }
 
     private static string FormatPhaseLabel(VoicePhase phase, bool isReady, ConnectionState connState) => phase switch
@@ -999,10 +1181,10 @@ public partial class MainWindow : Window
         bool mappingEnabled = _controller.Config.CustomMappingEnabled;
         if (ToggleMapping.IsChecked != mappingEnabled)
         {
-            bool prev = _suppressUiEvents;
-            _suppressUiEvents = true;
-            ToggleMapping.IsChecked = mappingEnabled;
-            _suppressUiEvents = prev;
+            using (SuppressUiEvents())
+            {
+                ToggleMapping.IsChecked = mappingEnabled;
+            }
         }
         ApplyMappingEditorState(mappingEnabled);
 
@@ -1011,6 +1193,8 @@ public partial class MainWindow : Window
         DotAudio.Fill = _controller.AudioHealth == AudioHealthState.Ready ? Res("OkBrush") : Res("ErrBrush");
 
         RemoteCanvas.SetHardwareStatus(connected, recording);
+        if (!_mockPreviewMode)
+            RemoteCanvas.UpdateFromConfig(_controller.ConfigStore.ReadBindingsSnapshot());
 
         if (_controller.LastTelemetry is { } t)
         {
@@ -1070,6 +1254,7 @@ public partial class MainWindow : Window
 
     internal void ShowNotice(string message)
     {
+        if (_isClosed) return;
         NoticeText.Text = message;
         NoticeBanner.Visibility = Visibility.Visible;
         _noticeTimer.Stop();
@@ -1082,23 +1267,50 @@ public partial class MainWindow : Window
         NoticeBanner.Visibility = Visibility.Collapsed;
     }
 
+    private void SetReconnectControlsBusy(bool busy)
+    {
+        _reconnectBusy = busy;
+        BtnReconnect.IsEnabled = !busy;
+        BtnRecheck.IsEnabled = !busy;
+    }
+
     private async void OnReconnectClick(object sender, RoutedEventArgs e)
     {
-        BtnReconnect.IsEnabled = false;
-        try { await _controller.ReconnectNowAsync(); }
-        finally { BtnReconnect.IsEnabled = true; }
+        if (_reconnectBusy || _isClosed) return;
+        SetReconnectControlsBusy(true);
+        try
+        {
+            await _controller.ReconnectNowAsync();
+        }
+        catch (Exception ex)
+        {
+            KodaLog.Warn("MainWindow", $"Reconnect click failed: {ex.Message}");
+            if (!_isClosed)
+            {
+                ShowNotice(KodaStrings.T($"重连遥控器失败：{ex.Message}", $"Reconnect failed: {ex.Message}"));
+            }
+        }
+        finally
+        {
+            if (!_isClosed) SetReconnectControlsBusy(false);
+        }
     }
 
     private async void OnRefreshHealthClick(object sender, RoutedEventArgs e)
     {
-        BtnRecheck.IsEnabled = false;
+        if (_reconnectBusy || _isClosed) return;
+        SetReconnectControlsBusy(true);
         try
         {
             await Task.Run(() => _controller.RefreshAudioHealth());
+            if (_isClosed) return;
+
             if (!_controller.Link.IsReady)
                 await _controller.ReconnectNowAsync();
             else
                 await _controller.Link.RefreshBatteryAsync();
+
+            if (_isClosed) return;
             RefreshStatusUi();
             string audioStatus = KodaStrings.FormatAudioHealth(_controller.AudioHealth, _controller.AudioHealthDetail);
             string linkStatus = _controller.Link.IsReady
@@ -1106,9 +1318,17 @@ public partial class MainWindow : Window
                 : KodaStrings.T("遥控器未连接", "Remote disconnected");
             ShowNotice(KodaStrings.T($"检测完成：{audioStatus} · {linkStatus}", $"Check complete: {audioStatus} · {linkStatus}"));
         }
+        catch (Exception ex)
+        {
+            KodaLog.Warn("MainWindow", $"Health recheck failed: {ex.Message}");
+            if (!_isClosed)
+            {
+                ShowNotice(KodaStrings.T($"状态检测失败：{ex.Message}", $"Health check failed: {ex.Message}"));
+            }
+        }
         finally
         {
-            BtnRecheck.IsEnabled = true;
+            if (!_isClosed) SetReconnectControlsBusy(false);
         }
     }
 
@@ -1153,6 +1373,9 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _isClosed = true;
+        _noticeTimer.Stop();
+        _controller.IsMappingPausedForCapture = false;
         UnbindControllerEvents();
         base.OnClosed(e);
         if (!_forceClose)

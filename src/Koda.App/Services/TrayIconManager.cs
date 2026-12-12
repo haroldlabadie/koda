@@ -16,8 +16,11 @@ public sealed class TrayIconManager : IDisposable
     private bool _lastRecording;
     private bool _lastMappingEnabled = true;
     private long _lastBalloonTick;
+    private int _disposed;
 
-    internal Icon? CurrentIcon => _notifyIcon.Icon;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    internal Icon? CurrentIcon => IsDisposed ? null : _notifyIcon.Icon;
 
     public event Action? OpenRequested;
     public event Action? ReconnectRequested;
@@ -43,6 +46,7 @@ public sealed class TrayIconManager : IDisposable
         KodaStrings.LanguageChanged += OnLanguageChanged;
         _notifyIcon.MouseUp += (_, e) =>
         {
+            if (IsDisposed) return;
             if (e.Button == MouseButtons.Left)
             {
                 if (_menuWindow.IsVisible) _menuWindow.Hide();
@@ -55,31 +59,51 @@ public sealed class TrayIconManager : IDisposable
         };
     }
 
-    private void OnLanguageChanged(AppLanguage _) =>
-        UpdateState(_lastConnState, _lastRecording, _lastMappingEnabled);
+    private void OnLanguageChanged(AppLanguage _)
+    {
+        if (IsDisposed) return;
+        try
+        {
+            _menuWindow.Dispatcher.BeginInvoke(() =>
+            {
+                if (!IsDisposed)
+                    UpdateState(_lastConnState, _lastRecording, _lastMappingEnabled);
+            });
+        }
+        catch { }
+    }
 
     public void UpdateState(ConnectionState connectionState, bool recording, bool mappingEnabled)
     {
+        if (IsDisposed) return;
         _lastConnState = connectionState;
         _lastRecording = recording;
         _lastMappingEnabled = mappingEnabled;
 
-        _notifyIcon.Text = recording
-            ? KodaStrings.T("Koda · 正在录音", "Koda · Recording")
-            : connectionState switch
-            {
-                ConnectionState.Connected => KodaStrings.T("Koda · 已连接遥控器", "Koda · Connected"),
-                ConnectionState.Connecting => KodaStrings.T("Koda · 正在连接遥控器", "Koda · Connecting"),
-                ConnectionState.Error => KodaStrings.T("Koda · 遥控器连接故障", "Koda · Connection error"),
-                _ => KodaStrings.T("Koda · 未连接遥控器", "Koda · Disconnected")
-            };
+        try
+        {
+            _notifyIcon.Text = recording
+                ? KodaStrings.T("Koda · 正在录音", "Koda · Recording")
+                : connectionState switch
+                {
+                    ConnectionState.Connected => KodaStrings.T("Koda · 已连接遥控器", "Koda · Connected"),
+                    ConnectionState.Connecting => KodaStrings.T("Koda · 正在连接遥控器", "Koda · Connecting"),
+                    ConnectionState.Error => KodaStrings.T("Koda · 遥控器连接故障", "Koda · Connection error"),
+                    _ => KodaStrings.T("Koda · 未连接遥控器", "Koda · Disconnected")
+                };
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
 
-        _menuWindow.UpdateState(connectionState, recording, mappingEnabled);
+        if (!IsDisposed)
+            _menuWindow.UpdateState(connectionState, recording, mappingEnabled);
     }
 
     public void ShowNotice(string message, bool isError = false)
     {
-        if (string.IsNullOrWhiteSpace(message)) return;
+        if (IsDisposed || string.IsNullOrWhiteSpace(message)) return;
         long now = Environment.TickCount64;
         if (now - _lastBalloonTick < 3000) return;
         _lastBalloonTick = now;
@@ -132,10 +156,15 @@ public sealed class TrayIconManager : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         KodaStrings.LanguageChanged -= OnLanguageChanged;
-        _menuWindow.Close();
-        _notifyIcon.Visible = false;
-        _notifyIcon.Dispose();
-        _fixedIcon.Dispose();
+        try { _menuWindow.ForceClose(); } catch { }
+        try
+        {
+            _notifyIcon.Visible = false;
+            _notifyIcon.Dispose();
+        }
+        catch { }
+        try { _fixedIcon.Dispose(); } catch { }
     }
 }

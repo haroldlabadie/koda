@@ -1,13 +1,15 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Forms;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Shapes;
+using Koda.App.Services;
 using Koda.Core.Config;
 using Koda.Core.Interfaces;
 using Koda.Core.Localization;
-using Brush = System.Windows.Media.Brush;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
 namespace Koda.App.Windows;
@@ -17,6 +19,7 @@ public partial class TrayMenuWindow : Window
     private ConnectionState _connectionState = ConnectionState.Disconnected;
     private bool _recording;
     private bool _mappingEnabled = true;
+    private bool _allowClose;
 
     public event Action? OpenRequested;
     public event Action? ReconnectRequested;
@@ -32,11 +35,23 @@ public partial class TrayMenuWindow : Window
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
 
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
     [DllImport("shcore.dll")]
     private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     private const uint MONITOR_DEFAULTTONEAREST = 2;
     private const int MDT_EFFECTIVE_DPI = 0;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
@@ -45,15 +60,57 @@ public partial class TrayMenuWindow : Window
         public int Y;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
     public TrayMenuWindow()
     {
         InitializeComponent();
         KodaStrings.LanguageChanged += OnLanguageChanged;
-        Closed += (_, _) => KodaStrings.LanguageChanged -= OnLanguageChanged;
+        ThemeManager.ThemeChanged += OnThemeChanged;
+        Closed += (_, _) =>
+        {
+            KodaStrings.LanguageChanged -= OnLanguageChanged;
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+        };
         RefreshVisuals();
     }
 
+    public void ForceClose()
+    {
+        _allowClose = true;
+        Close();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (!_allowClose)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        base.OnClosing(e);
+    }
+
     private void OnLanguageChanged(AppLanguage _) => Dispatcher.BeginInvoke(RefreshVisuals);
+
+    private void OnThemeChanged(AppThemeMode _) => Dispatcher.BeginInvoke(RefreshVisuals);
 
     public void UpdateState(ConnectionState connectionState, bool recording, bool mappingEnabled)
     {
@@ -72,52 +129,110 @@ public partial class TrayMenuWindow : Window
         UpdateLayout();
 
         GetCursorPos(out var pt);
-        double dpiX = 1.0, dpiY = 1.0;
+        double targetDpiX = 1.0, targetDpiY = 1.0;
         IntPtr monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
         if (monitor != IntPtr.Zero && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out uint dx, out uint dy) == 0 && dx > 0 && dy > 0)
         {
-            dpiX = dx / 96.0;
-            dpiY = dy / 96.0;
+            targetDpiX = dx / 96.0;
+            targetDpiY = dy / 96.0;
         }
         else if (PresentationSource.FromVisual(this)?.CompositionTarget is { } selfTarget)
         {
-            dpiX = selfTarget.TransformToDevice.M11;
-            dpiY = selfTarget.TransformToDevice.M22;
+            targetDpiX = selfTarget.TransformToDevice.M11;
+            targetDpiY = selfTarget.TransformToDevice.M22;
         }
         else if (System.Windows.Application.Current?.MainWindow is { } mw &&
                  PresentationSource.FromVisual(mw)?.CompositionTarget is { } target)
         {
-            dpiX = target.TransformToDevice.M11;
-            dpiY = target.TransformToDevice.M22;
+            targetDpiX = target.TransformToDevice.M11;
+            targetDpiY = target.TransformToDevice.M22;
         }
 
-        var screenWorkPx = Screen.FromPoint(new System.Drawing.Point(pt.X, pt.Y)).WorkingArea;
-        var work = new Rect(
-            screenWorkPx.Left / dpiX,
-            screenWorkPx.Top / dpiY,
-            screenWorkPx.Width / dpiX,
-            screenWorkPx.Height / dpiY);
+        RECT workPx;
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref mi))
+        {
+            workPx = mi.rcWork;
+        }
+        else
+        {
+            var wa = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(pt.X, pt.Y)).WorkingArea;
+            workPx = new RECT { Left = wa.Left, Top = wa.Top, Right = wa.Right, Bottom = wa.Bottom };
+        }
 
-        double cursorX = pt.X / dpiX;
-        double cursorY = pt.Y / dpiY;
+        // Measure desired DIP size before showing so first popup does not rely on hardcoded guesses
+        double dipW = ActualWidth;
+        double dipH = ActualHeight;
+        if (dipW <= 0 || dipH <= 0)
+        {
+            Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            dipW = DesiredSize.Width > 0 ? DesiredSize.Width : 236;
+            dipH = DesiredSize.Height > 0 ? DesiredSize.Height : 238;
+        }
 
-        double menuW = ActualWidth > 0 ? ActualWidth : 236;
-        double menuH = ActualHeight > 0 ? ActualHeight : 238;
+        int estWPx = (int)Math.Ceiling(dipW * targetDpiX);
+        int estHPx = (int)Math.Ceiling(dipH * targetDpiY);
+        var (xPx, yPx) = ComputeClampedPhysicalOrigin(pt, workPx, estWPx, estHPx, targetDpiX, targetDpiY);
 
-        double left = cursorX - menuW + 14;
-        double top = cursorY - menuH + 6;
-        if (left < work.Left + 4) left = work.Left + 4;
-        if (left + menuW > work.Right - 4) left = work.Right - menuW - 4;
-        if (top < work.Top + 4) top = cursorY + 4;
-        if (top + menuH > work.Bottom - 4) top = work.Bottom - menuH - 4;
+        // Place directly in physical screen pixels via SetWindowPos so mixed-DPI monitors never drift.
+        // Set initial WPF Left/Top using current DPI as a near-target hint, then snap with SetWindowPos.
+        double curDpiX = targetDpiX, curDpiY = targetDpiY;
+        if (PresentationSource.FromVisual(this)?.CompositionTarget is { } curTarget)
+        {
+            curDpiX = curTarget.TransformToDevice.M11;
+            curDpiY = curTarget.TransformToDevice.M22;
+        }
+        Left = xPx / curDpiX;
+        Top = yPx / curDpiY;
 
-        // Snap popup origin to physical pixel grid to keep text and 1px borders razor sharp
-        Left = Math.Round(left * dpiX) / dpiX;
-        Top = Math.Round(top * dpiY) / dpiY;
         Show();
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            SetWindowPos(hwnd, IntPtr.Zero, xPx, yPx, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            UpdateLayout();
+
+            if (GetWindowRect(hwnd, out var actualRect))
+            {
+                int actualWPx = Math.Max(1, actualRect.Right - actualRect.Left);
+                int actualHPx = Math.Max(1, actualRect.Bottom - actualRect.Top);
+                var (finalX, finalY) = ComputeClampedPhysicalOrigin(pt, workPx, actualWPx, actualHPx, targetDpiX, targetDpiY);
+                if (finalX != actualRect.Left || finalY != actualRect.Top)
+                {
+                    SetWindowPos(hwnd, IntPtr.Zero, finalX, finalY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+
         Activate();
-        var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
+    }
+
+    private static (int X, int Y) ComputeClampedPhysicalOrigin(
+        POINT cursorPx,
+        RECT workPx,
+        int menuWPx,
+        int menuHPx,
+        double dpiX,
+        double dpiY)
+    {
+        int offsetX = (int)Math.Round(14 * dpiX);
+        int offsetY = (int)Math.Round(6 * dpiY);
+        int edgeX = (int)Math.Round(4 * dpiX);
+        int edgeY = (int)Math.Round(4 * dpiY);
+
+        int x = cursorPx.X - menuWPx + offsetX;
+        int y = cursorPx.Y - menuHPx + offsetY;
+
+        if (x < workPx.Left + edgeX) x = workPx.Left + edgeX;
+        if (x + menuWPx > workPx.Right - edgeX) x = workPx.Right - menuWPx - edgeX;
+        if (x < workPx.Left + edgeX) x = workPx.Left + edgeX;
+
+        if (y < workPx.Top + edgeY) y = cursorPx.Y + edgeY;
+        if (y + menuHPx > workPx.Bottom - edgeY) y = workPx.Bottom - menuHPx - edgeY;
+        if (y < workPx.Top + edgeY) y = workPx.Top + edgeY;
+
+        return (x, y);
     }
 
     private void RefreshVisuals()
@@ -130,18 +245,19 @@ public partial class TrayMenuWindow : Window
 
         if (_recording)
         {
-            StatusDot.Fill = Res("AccentBrush");
+            StatusDot.SetResourceReference(Shape.FillProperty, "AccentBrush");
             StatusLabel.Text = KodaStrings.T("正在录音", "Recording");
         }
         else
         {
-            StatusDot.Fill = _connectionState switch
+            string dotKey = _connectionState switch
             {
-                ConnectionState.Connected => Res("OkBrush"),
-                ConnectionState.Connecting => Res("WarnBrush"),
-                ConnectionState.Error => Res("ErrBrush"),
-                _ => Res("InkMuted")
+                ConnectionState.Connected => "OkBrush",
+                ConnectionState.Connecting => "WarnBrush",
+                ConnectionState.Error => "ErrBrush",
+                _ => "InkMuted"
             };
+            StatusDot.SetResourceReference(Shape.FillProperty, dotKey);
             StatusLabel.Text = _connectionState switch
             {
                 ConnectionState.Connected => KodaStrings.T("已连接遥控器", "Remote Connected"),
@@ -153,14 +269,14 @@ public partial class TrayMenuWindow : Window
 
         if (_mappingEnabled)
         {
-            MappingBadge.Background = Res("AccentDimBrush");
-            MappingBadgeText.Foreground = Res("AccentChipInk");
+            MappingBadge.SetResourceReference(Border.BackgroundProperty, "AccentDimBrush");
+            MappingBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "AccentChipInk");
             MappingBadgeText.Text = KodaStrings.T("已开启", "On");
         }
         else
         {
-            MappingBadge.Background = Res("BgElevated");
-            MappingBadgeText.Foreground = Res("InkMuted");
+            MappingBadge.SetResourceReference(Border.BackgroundProperty, "BgElevated");
+            MappingBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "InkMuted");
             MappingBadgeText.Text = KodaStrings.T("已暂停", "Paused");
         }
     }
@@ -204,7 +320,4 @@ public partial class TrayMenuWindow : Window
             e.Handled = true;
         }
     }
-
-    private Brush Res(string key) =>
-        TryFindResource(key) as Brush ?? System.Windows.Media.Brushes.Transparent;
 }

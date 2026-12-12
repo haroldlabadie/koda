@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using Koda.App.Services;
 using Koda.App.Windows;
@@ -25,10 +26,11 @@ public partial class App : Application
     private Mutex? _singleInstanceMutex;
     private EventWaitHandle? _showEvent;
     private CancellationTokenSource? _ipcCts;
+    private Task? _ipcListenerTask;
     private KodaController? _controller;
     private TrayIconManager? _tray;
     private MainWindow? _mainWindow;
-    private bool _exiting;
+    private volatile bool _exiting;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -63,20 +65,34 @@ public partial class App : Application
         _singleInstanceMutex = new Mutex(true, MutexName, out bool isFirst);
         if (!isFirst)
         {
-            try
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                using var ev = EventWaitHandle.OpenExisting(ShowEventName);
-                ev.Set();
+                try
+                {
+                    using var ev = EventWaitHandle.OpenExisting(ShowEventName);
+                    ev.Set();
+                    break;
+                }
+                catch (WaitHandleCannotBeOpenedException) when (attempt < 2)
+                {
+                    Thread.Sleep(50);
+                }
+                catch
+                {
+                    break;
+                }
             }
-            catch { }
             Shutdown(0);
             return;
         }
 
+        // Create the IPC event immediately after acquiring the single-instance mutex (before log I/O)
+        // to eliminate the TOCTOU window where a secondary instance fails to open it.
+        _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+
         KodaLog.Initialize();
         KodaLog.Info("App", "Koda starting");
 
-        _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
         _ipcCts = new CancellationTokenSource();
         StartShowWindowListener(_ipcCts.Token);
 
@@ -90,22 +106,56 @@ public partial class App : Application
 
         _tray = new TrayIconManager();
         _tray.OpenRequested += () => Dispatcher.BeginInvoke(ShowMainWindow);
-        _tray.ReconnectRequested += () => _ = _controller.ReconnectNowAsync();
-        _tray.MappingToggled += enabled => _controller.ConfigStore.Update(c => c.CustomMappingEnabled = enabled);
+        _tray.ReconnectRequested += () => { if (!_exiting) _ = _controller?.ReconnectNowAsync(); };
+        _tray.MappingToggled += enabled => { if (!_exiting) _controller?.ConfigStore.Update(c => c.CustomMappingEnabled = enabled); };
         _tray.ExitRequested += () => Dispatcher.BeginInvoke(ExitApplication);
 
-        void SyncTrayState()
-        {
-            bool rec = _controller.Link.Phase is VoicePhase.Opening or VoicePhase.Streaming;
-            _tray.UpdateState(_controller.Link.ConnectionState, rec, _controller.Config.CustomMappingEnabled);
-        }
-
         SyncTrayState();
-        _controller.StateChanged += () => Dispatcher.BeginInvoke(SyncTrayState);
-        _controller.ConnectionChanged += (_, _) => Dispatcher.BeginInvoke(SyncTrayState);
-        _controller.VoicePhaseChanged += _ => Dispatcher.BeginInvoke(SyncTrayState);
-        _controller.NoticeRaised += msg => Dispatcher.BeginInvoke(() =>
+        _controller.StateChanged += OnControllerStateChanged;
+        _controller.ConnectionChanged += OnControllerConnectionChanged;
+        _controller.VoicePhaseChanged += OnControllerVoicePhaseChanged;
+        _controller.NoticeRaised += OnControllerNoticeRaised;
+
+        _controller.StartBackgroundServices();
+
+        bool startMinimized = e.Args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
+        if (!startMinimized)
         {
+            _mainWindow.Show();
+        }
+    }
+
+    private void SyncTrayState()
+    {
+        if (_exiting) return;
+        var ctrl = _controller;
+        var tray = _tray;
+        if (ctrl == null || tray == null) return;
+        bool rec = ctrl.Link.Phase is VoicePhase.Opening or VoicePhase.Streaming;
+        tray.UpdateState(ctrl.Link.ConnectionState, rec, ctrl.Config.CustomMappingEnabled);
+    }
+
+    private void OnControllerStateChanged()
+    {
+        if (!_exiting) Dispatcher.BeginInvoke(SyncTrayState);
+    }
+
+    private void OnControllerConnectionChanged(bool _, string __)
+    {
+        if (!_exiting) Dispatcher.BeginInvoke(SyncTrayState);
+    }
+
+    private void OnControllerVoicePhaseChanged(VoicePhase _)
+    {
+        if (!_exiting) Dispatcher.BeginInvoke(SyncTrayState);
+    }
+
+    private void OnControllerNoticeRaised(string msg)
+    {
+        if (_exiting) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_exiting || _tray == null) return;
             if (_mainWindow == null || !_mainWindow.IsVisible || _mainWindow.WindowState == WindowState.Minimized)
             {
                 bool isErr = msg.Contains("失败") || msg.Contains("故障") || msg.Contains("异常") || msg.Contains("无响应") || msg.Contains("静音") ||
@@ -118,14 +168,6 @@ public partial class App : Application
                 _tray.ShowNotice(msg, isError: isErr);
             }
         });
-
-        _controller.StartBackgroundServices();
-
-        bool startMinimized = e.Args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
-        if (!startMinimized)
-        {
-            _mainWindow.Show();
-        }
     }
 
     private void RunPreviewCapture(string outputDir)
@@ -135,142 +177,167 @@ public partial class App : Application
         Directory.CreateDirectory(zhDir);
 
         string tempCfg = Path.Combine(outputDir, "_preview_cfg.json");
-        var store = new ConfigStore(tempCfg);
-        var sink = new NullAudioSink();
-        var link = new NullG9N9NLink();
-        var etw = new Koda.Windows.Input.G9N9NEtwReceiver();
-        var injector = new NullKeyInjector();
-        using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
-
-        ThemeManager.Apply(AppThemeMode.Dark);
-        KodaStrings.Apply(AppLanguage.EnUs);
-        ctrl.ConfigStore.Update(c => { c.Theme = AppThemeMode.Dark; c.Language = AppLanguage.EnUs; });
-
-        var win = new MainWindow(ctrl)
+        try
         {
-            Left = -20000,
-            Top = -20000,
-            ShowInTaskbar = false,
-            ShowActivated = false
-        };
-        win.Show();
+            var store = new ConfigStore(tempCfg);
+            var sink = new NullAudioSink();
+            var link = new NullG9N9NLink();
+            var etw = new Koda.Windows.Input.G9N9NEtwReceiver();
+            var injector = new NullKeyInjector();
+            using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
 
-        var trayMenu = new TrayMenuWindow
-        {
-            Left = -20000,
-            Top = -20000,
-            ShowInTaskbar = false,
-            ShowActivated = false
-        };
-        trayMenu.Show();
+            MainWindow? win = null;
+            TrayMenuWindow? trayMenu = null;
+            try
+            {
+                ThemeManager.Apply(AppThemeMode.Dark);
+                KodaStrings.Apply(AppLanguage.EnUs);
+                ctrl.ConfigStore.Update(c => { c.Theme = AppThemeMode.Dark; c.Language = AppLanguage.EnUs; });
 
-        void CaptureLanguageSet(AppLanguage lang, string targetDir)
-        {
-            KodaStrings.Apply(lang);
-            ctrl.ConfigStore.Update(c => c.Language = lang);
+                win = new MainWindow(ctrl)
+                {
+                    Left = -20000,
+                    Top = -20000,
+                    ShowInTaskbar = false,
+                    ShowActivated = false
+                };
+                win.Show();
 
-            // Dark Theme captures
-            ThemeManager.Apply(AppThemeMode.Dark);
-            FlushDispatcher();
-            win.PopulateMockPreviewState();
-            FlushDispatcher();
+                trayMenu = new TrayMenuWindow
+                {
+                    Left = -20000,
+                    Top = -20000,
+                    ShowInTaskbar = false,
+                    ShowActivated = false
+                };
+                trayMenu.Show();
 
-            RenderWindowToPng(win, "remote", Path.Combine(targetDir, "remote.png"));
-            RenderWindowToPng(win, "voice", Path.Combine(targetDir, "voice.png"));
-            RenderWindowToPng(win, "diag", Path.Combine(targetDir, "diag.png"));
+                void CaptureLanguageSet(AppLanguage lang, string targetDir)
+                {
+                    KodaStrings.Apply(lang);
+                    ctrl.ConfigStore.Update(c => c.Language = lang);
 
-            trayMenu.UpdateState(connected: true, recording: false, mappingEnabled: true);
-            FlushDispatcher();
-            trayMenu.UpdateLayout();
-            RenderVisualToPng(trayMenu, Path.Combine(targetDir, "tray-dark.png"));
+                    // Dark Theme captures
+                    ThemeManager.Apply(AppThemeMode.Dark);
+                    FlushDispatcher();
+                    win.PopulateMockPreviewState();
+                    FlushDispatcher();
 
-            // Light Theme captures
-            ThemeManager.Apply(AppThemeMode.Light);
-            FlushDispatcher();
-            win.PopulateMockPreviewState();
-            FlushDispatcher();
+                    RenderWindowToPng(win, "remote", Path.Combine(targetDir, "remote.png"));
+                    RenderWindowToPng(win, "voice", Path.Combine(targetDir, "voice.png"));
+                    RenderWindowToPng(win, "diag", Path.Combine(targetDir, "diag.png"));
 
-            RenderWindowToPng(win, "remote", Path.Combine(targetDir, "remote-light.png"));
-            RenderWindowToPng(win, "voice", Path.Combine(targetDir, "voice-light.png"));
-            RenderWindowToPng(win, "diag", Path.Combine(targetDir, "diag-light.png"));
+                    trayMenu.UpdateState(connected: true, recording: false, mappingEnabled: true);
+                    FlushDispatcher();
+                    trayMenu.UpdateLayout();
+                    RenderVisualToPng(trayMenu, Path.Combine(targetDir, "tray-dark.png"));
 
-            trayMenu.UpdateState(connected: true, recording: false, mappingEnabled: true);
-            FlushDispatcher();
-            trayMenu.UpdateLayout();
-            RenderVisualToPng(trayMenu, Path.Combine(targetDir, "tray-light.png"));
+                    // Light Theme captures
+                    ThemeManager.Apply(AppThemeMode.Light);
+                    FlushDispatcher();
+                    win.PopulateMockPreviewState();
+                    FlushDispatcher();
+
+                    RenderWindowToPng(win, "remote", Path.Combine(targetDir, "remote-light.png"));
+                    RenderWindowToPng(win, "voice", Path.Combine(targetDir, "voice-light.png"));
+                    RenderWindowToPng(win, "diag", Path.Combine(targetDir, "diag-light.png"));
+
+                    trayMenu.UpdateState(connected: true, recording: false, mappingEnabled: true);
+                    FlushDispatcher();
+                    trayMenu.UpdateLayout();
+                    RenderVisualToPng(trayMenu, Path.Combine(targetDir, "tray-light.png"));
+                }
+
+                CaptureLanguageSet(AppLanguage.EnUs, outputDir);
+                CaptureLanguageSet(AppLanguage.ZhCn, zhDir);
+            }
+            finally
+            {
+                try { trayMenu?.ForceClose(); } catch { }
+                try { win?.ForceExit(); } catch { }
+            }
         }
-
-        CaptureLanguageSet(AppLanguage.EnUs, outputDir);
-        CaptureLanguageSet(AppLanguage.ZhCn, zhDir);
-
-        trayMenu.Close();
-        win.ForceExit();
-        try { File.Delete(tempCfg); } catch { }
+        finally
+        {
+            try { File.Delete(tempCfg); } catch { }
+        }
     }
 
     private void RunVerifyCapture(string outputDir)
     {
         Directory.CreateDirectory(outputDir);
         string tempCfg = Path.Combine(outputDir, "_verify_cfg.json");
-        var store = new ConfigStore(tempCfg);
-        var sink = new NullAudioSink();
-        var link = new NullG9N9NLink();
-        var etw = new Koda.Windows.Input.G9N9NEtwReceiver();
-        var injector = new NullKeyInjector();
-        using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
-
-        ThemeManager.Apply(AppThemeMode.Dark);
-        KodaStrings.Apply(AppLanguage.ZhCn);
-        ctrl.ConfigStore.Update(c => { c.Theme = AppThemeMode.Dark; c.Language = AppLanguage.ZhCn; });
-
-        var win = new MainWindow(ctrl)
+        try
         {
-            Left = -20000,
-            Top = -20000,
-            ShowInTaskbar = false,
-            ShowActivated = false
-        };
-        win.Show();
-        win.PopulateMockPreviewState();
-        FlushDispatcher();
+            var store = new ConfigStore(tempCfg);
+            var sink = new NullAudioSink();
+            var link = new NullG9N9NLink();
+            var etw = new Koda.Windows.Input.G9N9NEtwReceiver();
+            var injector = new NullKeyInjector();
+            using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
 
-        // 1. Dark + Recording pill + Top floating notice overlay
-        win.HeaderRecordingPill.Visibility = Visibility.Visible;
-        win.HeaderRecordingText.Text = "录音中";
-        win.ShowNotice("当前焦点在管理员权限的 Koda 窗口，Windows 安全隔离会阻止微信输入法弹出语音条；请先点击要输入文字的窗口再按语音键");
-        RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-rec-notice-dark-zh.png"));
+            MainWindow? win = null;
+            try
+            {
+                ThemeManager.Apply(AppThemeMode.Dark);
+                KodaStrings.Apply(AppLanguage.ZhCn);
+                ctrl.ConfigStore.Update(c => { c.Theme = AppThemeMode.Dark; c.Language = AppLanguage.ZhCn; });
 
-        // 2. Light + Recording pill + Top floating notice overlay
-        ThemeManager.Apply(AppThemeMode.Light);
-        FlushDispatcher();
-        win.PopulateMockPreviewState();
-        win.HeaderRecordingPill.Visibility = Visibility.Visible;
-        win.HeaderRecordingText.Text = "录音中";
-        win.ShowNotice("当前焦点在管理员权限的 Koda 窗口，Windows 安全隔离会阻止微信输入法弹出语音条；请先点击要输入文字的窗口再按语音键");
-        RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-rec-notice-light-zh.png"));
+                win = new MainWindow(ctrl)
+                {
+                    Left = -20000,
+                    Top = -20000,
+                    ShowInTaskbar = false,
+                    ShowActivated = false
+                };
+                win.Show();
+                win.PopulateMockPreviewState();
+                FlushDispatcher();
 
-        // 3. Voice tab with Apply gain advice button visible (Dark)
-        win.NoticeBanner.Visibility = Visibility.Collapsed;
-        win.HeaderRecordingPill.Visibility = Visibility.Collapsed;
-        ThemeManager.Apply(AppThemeMode.Dark);
-        FlushDispatcher();
-        win.PopulateMockPreviewState();
-        win.SliderGain.Value = 18;
-        win.ApplyGainAdviceVisual(new GainAdvice(GainAdviceKind.TooQuiet, 24, 28, 3, string.Empty));
-        RenderWindowToPng(win, "voice", Path.Combine(outputDir, "verify-voice-advice-dark-zh.png"));
+                // 1. Dark + Recording pill + Top floating notice overlay
+                win.HeaderRecordingPill.Visibility = Visibility.Visible;
+                win.HeaderRecordingText.Text = "录音中";
+                win.ShowNotice("当前焦点在管理员权限的 Koda 窗口，Windows 安全隔离会阻止微信输入法弹出语音条；请先点击要输入文字的窗口再按语音键");
+                RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-rec-notice-dark-zh.png"));
 
-        // 4. English + Recording pill + Top notice overlay (Dark)
-        KodaStrings.Apply(AppLanguage.EnUs);
-        ctrl.ConfigStore.Update(c => c.Language = AppLanguage.EnUs);
-        FlushDispatcher();
-        win.PopulateMockPreviewState();
-        win.HeaderRecordingPill.Visibility = Visibility.Visible;
-        win.HeaderRecordingText.Text = "Live";
-        win.ShowNotice("Focus is on the elevated Koda window. Click a text input field in a normal app before triggering dictation.");
-        RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-rec-notice-dark-en.png"));
+                // 2. Light + Recording pill + Top floating notice overlay
+                ThemeManager.Apply(AppThemeMode.Light);
+                FlushDispatcher();
+                win.PopulateMockPreviewState();
+                win.HeaderRecordingPill.Visibility = Visibility.Visible;
+                win.HeaderRecordingText.Text = "录音中";
+                win.ShowNotice("当前焦点在管理员权限的 Koda 窗口，Windows 安全隔离会阻止微信输入法弹出语音条；请先点击要输入文字的窗口再按语音键");
+                RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-rec-notice-light-zh.png"));
 
-        win.ForceExit();
-        try { File.Delete(tempCfg); } catch { }
+                // 3. Voice tab with Apply gain advice button visible (Dark)
+                win.NoticeBanner.Visibility = Visibility.Collapsed;
+                win.HeaderRecordingPill.Visibility = Visibility.Collapsed;
+                ThemeManager.Apply(AppThemeMode.Dark);
+                FlushDispatcher();
+                win.PopulateMockPreviewState();
+                win.SliderGain.Value = 18;
+                win.ApplyGainAdviceVisual(new GainAdvice(GainAdviceKind.TooQuiet, 24, 28, 3, string.Empty));
+                RenderWindowToPng(win, "voice", Path.Combine(outputDir, "verify-voice-advice-dark-zh.png"));
+
+                // 4. English + Recording pill + Top notice overlay (Dark)
+                KodaStrings.Apply(AppLanguage.EnUs);
+                ctrl.ConfigStore.Update(c => c.Language = AppLanguage.EnUs);
+                FlushDispatcher();
+                win.PopulateMockPreviewState();
+                win.HeaderRecordingPill.Visibility = Visibility.Visible;
+                win.HeaderRecordingText.Text = "Live";
+                win.ShowNotice("Focus is on the elevated Koda window. Click a text input field in a normal app before triggering dictation.");
+                RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-rec-notice-dark-en.png"));
+            }
+            finally
+            {
+                try { win?.ForceExit(); } catch { }
+            }
+        }
+        finally
+        {
+            try { File.Delete(tempCfg); } catch { }
+        }
     }
 
     private int RunUiSelfTest()
@@ -287,11 +354,14 @@ public partial class App : Application
             var etw = new Koda.Windows.Input.G9N9NEtwReceiver();
             var injector = new NullKeyInjector();
             using var ctrl = new KodaController(store, sink, link, etw, injector, Dispatcher);
-
+            MainWindow? win = null;
+            TrayMenuWindow? trayWin = null;
+            try
+            {
             ThemeManager.Apply(AppThemeMode.Dark);
             KodaStrings.Apply(AppLanguage.ZhCn);
             ctrl.ConfigStore.Update(c => c.Language = AppLanguage.ZhCn);
-            var win = new MainWindow(ctrl)
+            win = new MainWindow(ctrl)
             {
                 Left = -20000,
                 Top = -20000,
@@ -317,14 +387,23 @@ public partial class App : Application
             Assert(win.LiveLevelTrack.Visibility != Visibility.Visible, "LiveLevelTrack must stay hidden while idle");
 
             // 1b. Verify HeaderNavPill does NOT shift horizontally when HeaderRecordingPill appears/disappears (ZH)
+            // and HeaderRecordingPill stays chrome-hit-testable and never overlaps HeaderNavPill at MinWidth
+            Assert(WindowChrome.GetIsHitTestVisibleInChrome(win.HeaderRecordingPill),
+                "HeaderRecordingPill must set WindowChrome.IsHitTestVisibleInChrome=True for tooltip");
+            double origWidth = win.Width;
+            win.Width = win.MinWidth;
+            FlushDispatcher();
             win.UpdateLayout();
             double navXIdleZh = win.HeaderNavPill.TranslatePoint(new System.Windows.Point(0, 0), win).X;
             win.HeaderRecordingPill.Visibility = Visibility.Visible;
             FlushDispatcher();
             win.UpdateLayout();
             double navXRecZh = win.HeaderNavPill.TranslatePoint(new System.Windows.Point(0, 0), win).X;
+            double recRightZh = win.HeaderRecordingPill.TranslatePoint(new System.Windows.Point(win.HeaderRecordingPill.ActualWidth, 0), win).X;
             Assert(Math.Abs(navXRecZh - navXIdleZh) < 0.5, $"HeaderNavPill shifted on recording (ZH): idle={navXIdleZh:F1}, rec={navXRecZh:F1}");
+            Assert(recRightZh <= navXRecZh + 0.5, $"HeaderRecordingPill overlapped HeaderNavPill at MinWidth (ZH): recRight={recRightZh:F1}, navLeft={navXRecZh:F1}");
             win.HeaderRecordingPill.Visibility = Visibility.Collapsed;
+            win.Width = origWidth;
             FlushDispatcher();
 
             // 1c. Verify top floating NoticeBanner causes zero layout reflow on ViewRemote and dismisses cleanly
@@ -386,6 +465,43 @@ public partial class App : Application
             FlushDispatcher();
             Assert(!win.ComboSingle.IsDropDownOpen, "ComboSingle dropdown should close");
             Assert(win.ParamSingle.Visibility == Visibility.Visible, "ParamSingle must show for CustomShortcut");
+            Assert(!InputMethod.GetIsInputMethodEnabled(win.ParamSingle), "ParamSingle must disable IME when capturing CustomShortcut");
+
+            // 4b. Verify blurring ParamSingle with uncommitted preview restores saved shortcut without leaking
+            ctrl.ConfigStore.Update(c =>
+            {
+                var b = c.GetOrCreateBinding(G9N9NButton.Back);
+                b.SingleClick.Kind = ActionKind.CustomShortcut;
+                b.SingleClick.Shortcut = "Ctrl+Alt+B";
+            });
+            win.SelectButtonForPreview(G9N9NButton.Back);
+            FlushDispatcher();
+            win.ParamSingle.Text = "Ctrl+";
+            win.ParamSingle.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, win.ParamSingle, null)
+            {
+                RoutedEvent = Keyboard.LostKeyboardFocusEvent
+            });
+            FlushDispatcher();
+            Assert(win.ParamSingle.Text == "Ctrl+Alt+B", $"ParamSingle blur must restore saved shortcut, got '{win.ParamSingle.Text}'");
+            Assert(ctrl.ConfigStore.ReadBinding(G9N9NButton.Back).SingleClick.Shortcut == "Ctrl+Alt+B", "ParamSingle blur must not corrupt saved shortcut");
+
+            // 4c. Verify selecting an unassigned button does NOT mutate Config.Bindings and clears stuck pressed state on disconnect
+            ctrl.ConfigStore.Update(c => c.Bindings.RemoveAll(b => b.Button == G9N9NButton.Power));
+            FlushDispatcher();
+            int bindingCountBeforeSelect = ctrl.Config.Bindings.Count;
+            win.SelectButtonForPreview(G9N9NButton.Power);
+            FlushDispatcher();
+            Assert(ctrl.Config.Bindings.Count == bindingCountBeforeSelect, "Selecting an unassigned button must not mutate Config.Bindings");
+            Assert((win.RemoteCanvas.BtnPower.ToolTip?.ToString() ?? string.Empty).Contains("未配置"),
+                $"Unassigned Power button tooltip should localize in ZH, got '{win.RemoteCanvas.BtnPower.ToolTip}'");
+            win.RemoteCanvas.SetButtonPressed(G9N9NButton.Netflix, true);
+            win.RemoteCanvas.SetHardwareStatus(connected: false, recording: false);
+            var accentBrush = win.TryFindResource("AccentBrush") as SolidColorBrush;
+            var netflixBg = win.RemoteCanvas.BtnNetflix.Background as SolidColorBrush;
+            Assert(accentBrush == null || netflixBg == null || netflixBg.Color != accentBrush.Color,
+                "Disconnect hardware status must clear stuck pressed button highlight");
+            ctrl.ResetBindingsToDefault();
+            FlushDispatcher();
 
             // 5. Verify Theme toggling (Dark -> Light -> Dark) updates ResourceDictionary and persists config
             win.BtnThemeToggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
@@ -430,6 +546,16 @@ public partial class App : Application
             win.UpdateLayout();
             Assert(win.BtnApplyGainAdvice.Visibility == Visibility.Visible, "Gain apply button must appear when recent session clipped");
             Assert(win.BtnApplyGainAdvice.Content?.ToString() == "应用 +5 dB", $"Expected '+5 dB' gain recommendation, got '{win.BtnApplyGainAdvice.Content}'");
+            win.Width = win.MinWidth;
+            FlushDispatcher();
+            win.UpdateLayout();
+            double adviceTextRight = win.TextGainAdvice.TranslatePoint(new System.Windows.Point(win.TextGainAdvice.ActualWidth, 0), win).X;
+            double adviceBtnLeft = win.BtnApplyGainAdvice.TranslatePoint(new System.Windows.Point(0, 0), win).X;
+            Assert(adviceTextRight <= adviceBtnLeft + 0.5,
+                $"TextGainAdvice overlapped BtnApplyGainAdvice at MinWidth: textRight={adviceTextRight:F1}, btnLeft={adviceBtnLeft:F1}");
+            win.Width = origWidth;
+            FlushDispatcher();
+            win.UpdateLayout();
             double holdSliderYWithAdvice = win.SliderHoldMs.TranslatePoint(new System.Windows.Point(0, 0), win).Y;
             double adviceRowHWith = win.GainAdviceRow.ActualHeight;
             Assert(Math.Abs(holdSliderYWithAdvice - holdSliderYBeforeAdvice) < 0.5,
@@ -486,13 +612,22 @@ public partial class App : Application
             Assert(win.TabRemote.Content?.ToString() == "Remote", $"Expected 'Remote' tab in EN, got '{win.TabRemote.Content}'");
             Assert(win.TabVoice.Content?.ToString() == "Voice", $"Expected 'Voice' tab in EN, got '{win.TabVoice.Content}'");
             Assert(win.TabDiag.Content?.ToString() == "Settings", $"Expected 'Settings' tab in EN, got '{win.TabDiag.Content}'");
+            win.Width = win.MinWidth;
+            FlushDispatcher();
+            win.UpdateLayout();
             double navXIdleEn = win.HeaderNavPill.TranslatePoint(new System.Windows.Point(0, 0), win).X;
             win.HeaderRecordingPill.Visibility = Visibility.Visible;
             FlushDispatcher();
             win.UpdateLayout();
             double navXRecEn = win.HeaderNavPill.TranslatePoint(new System.Windows.Point(0, 0), win).X;
+            double recRightEn = win.HeaderRecordingPill.TranslatePoint(new System.Windows.Point(win.HeaderRecordingPill.ActualWidth, 0), win).X;
             Assert(Math.Abs(navXRecEn - navXIdleEn) < 0.5, $"HeaderNavPill shifted on recording (EN): idle={navXIdleEn:F1}, rec={navXRecEn:F1}");
+            Assert(recRightEn <= navXRecEn + 0.5, $"HeaderRecordingPill overlapped HeaderNavPill at MinWidth (EN): recRight={recRightEn:F1}, navLeft={navXRecEn:F1}");
             win.HeaderRecordingPill.Visibility = Visibility.Collapsed;
+            win.Width = origWidth;
+            FlushDispatcher();
+            Assert((win.RemoteCanvas.BtnBack.ToolTip?.ToString() ?? string.Empty).Contains("Tap:"),
+                $"RemoteCanvas button tooltip should refresh on EN switch, got '{win.RemoteCanvas.BtnBack.ToolTip}'");
 
             win.RadioLangZh.IsChecked = true;
             FlushDispatcher();
@@ -503,15 +638,23 @@ public partial class App : Application
             Assert(win.BrandLogo.Source != null && win.BrandLogo.Visibility == Visibility.Visible, "MainWindow BrandLogo must be visible with loaded source");
             Assert(win.FindName("BrandDot") == null, "Legacy red BrandDot must be removed");
 
-            // Test TrayMenuWindow state updates, crisp non-rasterized text surface, & theme rendering
-            var trayWin = new TrayMenuWindow { Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
+            // Test TrayMenuWindow state updates, crisp non-rasterized text surface, close-to-hide protection & theme rendering
+            trayWin = new TrayMenuWindow { Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
             trayWin.UpdateState(connected: true, recording: false, mappingEnabled: true);
             trayWin.Show();
             FlushDispatcher();
             Assert(trayWin.StatusLabel.Text == "已连接遥控器", $"TrayMenuWindow status label mismatch: {trayWin.StatusLabel.Text}");
             Assert(trayWin.MenuSurface.Effect == null, "TrayMenuWindow content surface must not carry DropShadowEffect (causes blurry text)");
             Assert(trayWin.ShadowLayer.Effect != null && !trayWin.ShadowLayer.IsHitTestVisible, "TrayMenuWindow shadow must live on non-hit-testable sibling layer");
+            // Calling Close() (e.g. Alt+F4) must hide instead of permanently closing the singleton popup
             trayWin.Close();
+            FlushDispatcher();
+            Assert(!trayWin.IsVisible, "TrayMenuWindow.Close() should hide the popup");
+            trayWin.Show();
+            FlushDispatcher();
+            Assert(trayWin.IsVisible, "TrayMenuWindow must remain reusable after Close()/Alt+F4");
+            trayWin.ForceClose();
+            trayWin = null;
 
             // Verify TrayIconManager uses a fixed Koda icon that never changes across states
             using (var trayMgr = new TrayIconManager())
@@ -548,6 +691,13 @@ public partial class App : Application
             Assert(exitRaised, "Close with MinimizeToTrayOnClose=false must raise ExitRequested (no zombie process)");
 
             win.ForceExit();
+            win = null;
+            }
+            finally
+            {
+                try { trayWin?.ForceClose(); } catch { }
+                try { win?.ForceExit(); } catch { }
+            }
         }
         catch (Exception ex)
         {
@@ -599,20 +749,36 @@ public partial class App : Application
     private void StartShowWindowListener(CancellationToken ct)
     {
         var ev = _showEvent!;
-        _ = Task.Run(() =>
+        _ipcListenerTask = Task.Run(() =>
         {
             var handles = new WaitHandle[] { ev, ct.WaitHandle };
             while (!ct.IsCancellationRequested)
             {
-                if (WaitHandle.WaitAny(handles) == 0)
-                    Dispatcher.BeginInvoke(ShowMainWindow);
+                try
+                {
+                    if (WaitHandle.WaitAny(handles) == 0 && !_exiting)
+                        Dispatcher.BeginInvoke(ShowMainWindow);
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (AbandonedMutexException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    KodaLog.Warn("App", $"Show-window IPC listener stopped: {ex.Message}");
+                    break;
+                }
             }
-        }, ct);
+        });
     }
 
     private void ShowMainWindow()
     {
-        if (_mainWindow == null) return;
+        if (_exiting || _mainWindow == null) return;
         if (!_mainWindow.IsVisible) _mainWindow.Show();
         if (_mainWindow.WindowState == WindowState.Minimized) _mainWindow.WindowState = WindowState.Normal;
         _mainWindow.Activate();
@@ -628,13 +794,34 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _exiting = true;
+
+        var ctrl = _controller;
+        _controller = null;
+        if (ctrl != null)
+        {
+            ctrl.StateChanged -= OnControllerStateChanged;
+            ctrl.ConnectionChanged -= OnControllerConnectionChanged;
+            ctrl.VoicePhaseChanged -= OnControllerVoicePhaseChanged;
+            ctrl.NoticeRaised -= OnControllerNoticeRaised;
+            ctrl.Dispose();
+        }
+
+        var tray = _tray;
+        _tray = null;
+        tray?.Dispose();
+
         try { _ipcCts?.Cancel(); } catch { }
-        _ipcCts?.Dispose();
+        try { _ipcListenerTask?.Wait(300); } catch { }
+        _ipcListenerTask = null;
         _showEvent?.Dispose();
-        _tray?.Dispose();
-        _controller?.Dispose();
+        _showEvent = null;
+        _ipcCts?.Dispose();
+        _ipcCts = null;
+
         try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
         _singleInstanceMutex?.Dispose();
+        _singleInstanceMutex = null;
         base.OnExit(e);
     }
 

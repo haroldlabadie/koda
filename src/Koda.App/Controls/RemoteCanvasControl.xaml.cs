@@ -18,6 +18,7 @@ public partial class RemoteCanvasControl : UserControl
     private readonly Dictionary<G9N9NButton, Border> _buttons;
     private readonly HashSet<G9N9NButton> _pressed = [];
     private readonly HashSet<G9N9NButton> _smartVoiceButtons = [];
+    private IReadOnlyList<ButtonBinding> _lastBindings = [];
     private G9N9NButton _selected = G9N9NButton.Netflix;
     private bool _isConnected;
     private bool _isRecording;
@@ -57,19 +58,41 @@ public partial class RemoteCanvasControl : UserControl
             [G9N9NButton.VolumeDown] = BtnVolumeDown
         };
 
-        ThemeManager.ThemeChanged += OnThemeChanged;
-        KodaStrings.LanguageChanged += OnLanguageChanged;
-        Unloaded += (_, _) =>
-        {
-            ThemeManager.ThemeChanged -= OnThemeChanged;
-            KodaStrings.LanguageChanged -= OnLanguageChanged;
-        };
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
         RefreshStaticTooltips();
+        ApplyBindingTooltips();
         RefreshAllThemeVisuals();
     }
 
-    private void OnThemeChanged(AppThemeMode _) => Dispatcher.BeginInvoke(RefreshAllThemeVisuals);
-    private void OnLanguageChanged(AppLanguage _) => Dispatcher.BeginInvoke(RefreshStaticTooltips);
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        ThemeManager.ThemeChanged -= OnThemeChanged;
+        ThemeManager.ThemeChanged += OnThemeChanged;
+        KodaStrings.LanguageChanged -= OnLanguageChanged;
+        KodaStrings.LanguageChanged += OnLanguageChanged;
+        RefreshStaticTooltips();
+        ApplyBindingTooltips();
+        RefreshAllThemeVisuals();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        ThemeManager.ThemeChanged -= OnThemeChanged;
+        KodaStrings.LanguageChanged -= OnLanguageChanged;
+    }
+
+    private void OnThemeChanged(AppThemeMode _) => Dispatcher.BeginInvoke(() =>
+    {
+        if (IsLoaded) RefreshAllThemeVisuals();
+    });
+
+    private void OnLanguageChanged(AppLanguage _) => Dispatcher.BeginInvoke(() =>
+    {
+        if (!IsLoaded) return;
+        RefreshStaticTooltips();
+        ApplyBindingTooltips();
+    });
 
     private void RefreshStaticTooltips()
     {
@@ -77,29 +100,67 @@ public partial class RemoteCanvasControl : UserControl
         StatusLedDot.ToolTip = KodaStrings.T("状态指示灯", "Status LED");
     }
 
-    public void UpdateFromConfig(KodaConfig config)
+    public void UpdateFromConfig(KodaConfig config) => UpdateFromConfig(config.Bindings);
+
+    public void UpdateFromConfig(IReadOnlyList<ButtonBinding> bindings)
     {
+        _lastBindings = bindings;
         _smartVoiceButtons.Clear();
-        RefreshStaticTooltips();
-        foreach (var b in config.Bindings)
+        foreach (var b in bindings)
         {
-            if (b.IsPureSmartVoice)
+            if (b != null && b.IsPureSmartVoice)
                 _smartVoiceButtons.Add(b.Button);
-            if (_buttons.TryGetValue(b.Button, out var el))
+        }
+
+        RefreshStaticTooltips();
+        ApplyBindingTooltips();
+        RefreshVisuals();
+    }
+
+    private void ApplyBindingTooltips()
+    {
+        var byButton = new Dictionary<G9N9NButton, ButtonBinding>(_lastBindings.Count);
+        foreach (var b in _lastBindings)
+        {
+            if (b != null && !byButton.ContainsKey(b.Button))
+                byButton[b.Button] = b;
+        }
+
+        foreach (var (btn, el) in _buttons)
+        {
+            if (btn == G9N9NButton.Assistant) continue;
+            if (byButton.TryGetValue(btn, out var b))
             {
                 el.ToolTip = KodaStrings.T(
-                    $"{G9N9NProtocol.DisplayName(b.Button)} · 单击：{ActionCatalog.Summarize(b.SingleClick)}",
-                    $"{G9N9NProtocol.DisplayName(b.Button)} · Tap: {ActionCatalog.Summarize(b.SingleClick)}");
+                    $"{G9N9NProtocol.DisplayName(btn)} · 单击：{ActionCatalog.Summarize(b.SingleClick)}",
+                    $"{G9N9NProtocol.DisplayName(btn)} · Tap: {ActionCatalog.Summarize(b.SingleClick)}");
+            }
+            else
+            {
+                el.ToolTip = KodaStrings.T(
+                    $"{G9N9NProtocol.DisplayName(btn)} · 未配置",
+                    $"{G9N9NProtocol.DisplayName(btn)} · Unassigned");
             }
         }
-        RefreshVisuals();
     }
 
     public void SetHardwareStatus(bool connected, bool recording)
     {
         _isConnected = connected;
         _isRecording = recording;
+        bool clearedPressed = !connected && _pressed.Count > 0;
+        if (clearedPressed)
+            _pressed.Clear();
         ApplyHardwareStatusVisuals();
+        if (clearedPressed)
+            RefreshVisuals();
+    }
+
+    public void ClearPressedButtons()
+    {
+        if (_pressed.Count == 0) return;
+        _pressed.Clear();
+        RefreshVisuals();
     }
 
     public void SetButtonPressed(G9N9NButton button, bool isDown)

@@ -18,27 +18,45 @@ public sealed class ShortcutRecorder
         _completedWithMainKey = false;
     }
 
-    public bool OnKeyDown(Key rawKey, Key systemKey, ModifierKeys activeModifiers, out string? livePreview, out string? committed)
+    public bool OnKeyDown(
+        Key rawKey,
+        Key systemKey,
+        ModifierKeys activeModifiers,
+        out string? livePreview,
+        out string? committed,
+        bool isRepeat = false,
+        Key imeProcessedKey = Key.None)
     {
         livePreview = null;
         committed = null;
 
-        Key key = rawKey == Key.System ? systemKey : rawKey;
-        if (key is Key.Tab or Key.None) return false;
+        Key key = ResolveKey(rawKey, systemKey, imeProcessedKey);
+        if (key == Key.Tab)
+        {
+            Reset();
+            return false;
+        }
+
+        if (key == Key.None) return false;
+        if (isRepeat) return true;
 
         if (IsModifierKey(key))
         {
-            // Sync any modifiers already physically held before this keydown
-            SyncActiveModifiers(activeModifiers);
+            // Prune any stale modifiers whose KeyUp was lost (e.g. Alt+Tab or Win menu),
+            // add the actual pressed modifier first so right-side keys are not shadowed by left-side defaults,
+            // then sync any other physically held modifiers.
+            PruneReleasedModifiers(activeModifiers, key);
             if (!_heldModifiers.Contains(key))
                 _heldModifiers.Add(key);
+            SyncActiveModifiers(activeModifiers);
 
             _completedWithMainKey = false;
             livePreview = FormatModifiers(_heldModifiers, singleAsSided: false);
             return true;
         }
 
-        // Non-modifier main key pressed -> commit full chord immediately
+        // Non-modifier main key pressed -> prune stale modifiers and commit full chord immediately
+        PruneReleasedModifiers(activeModifiers, Key.None);
         SyncActiveModifiers(activeModifiers);
         var parts = _heldModifiers.Select(FormatComboModifier).Distinct().ToList();
         parts.Add(FormatKey(key));
@@ -48,10 +66,10 @@ public sealed class ShortcutRecorder
         return true;
     }
 
-    public bool OnKeyUp(Key rawKey, Key systemKey, out string? committed)
+    public bool OnKeyUp(Key rawKey, Key systemKey, out string? committed, Key imeProcessedKey = Key.None)
     {
         committed = null;
-        Key key = rawKey == Key.System ? systemKey : rawKey;
+        Key key = ResolveKey(rawKey, systemKey, imeProcessedKey);
         if (_completedWithMainKey || !IsModifierKey(key) || _heldModifiers.Count == 0)
             return false;
 
@@ -60,6 +78,27 @@ public sealed class ShortcutRecorder
         Reset();
         return !string.IsNullOrEmpty(committed);
     }
+
+    private static Key ResolveKey(Key rawKey, Key systemKey, Key imeProcessedKey) => rawKey switch
+    {
+        Key.System => systemKey,
+        Key.ImeProcessed => imeProcessedKey,
+        _ => rawKey
+    };
+
+    private void PruneReleasedModifiers(ModifierKeys mods, Key incomingKey)
+    {
+        _heldModifiers.RemoveAll(m => m != incomingKey && !IsModifierActive(m, mods));
+    }
+
+    private static bool IsModifierActive(Key modifier, ModifierKeys mods) => modifier switch
+    {
+        Key.LeftCtrl or Key.RightCtrl => mods.HasFlag(ModifierKeys.Control),
+        Key.LeftShift or Key.RightShift => mods.HasFlag(ModifierKeys.Shift),
+        Key.LeftAlt or Key.RightAlt => mods.HasFlag(ModifierKeys.Alt),
+        Key.LWin or Key.RWin => mods.HasFlag(ModifierKeys.Windows),
+        _ => false
+    };
 
     private void SyncActiveModifiers(ModifierKeys mods)
     {

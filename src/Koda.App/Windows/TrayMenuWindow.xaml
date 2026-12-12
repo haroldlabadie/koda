@@ -77,7 +77,8 @@
                     <StackPanel Grid.Column="1">
                         <TextBlock Text="KODA" FontFamily="{StaticResource DisplayFont}" FontSize="11" FontWeight="SemiBold"
                                    Foreground="{DynamicResource InkPrimary}" />
-                        <TextBlock x:Name="StatusLabel" Text="等待遥控器" FontSize="11" Foreground="{DynamicResource InkSecondary}" Margin="0,1,0,0" />
+                        <TextBlock x:Name="StatusLabel" Text="等待遥控器" FontSize="11" Foreground="{DynamicResource InkSecondary}"
+                                   TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
                     </StackPanel>
                 </Grid>
             </Border>
@@ -87,20 +88,31 @@
             <!-- Primary Actions -->
             <Button Style="{StaticResource TrayMenuItemButton}" Click="OnOpenClick">
                 <Grid>
-                    <TextBlock x:Name="MenuOpenText" Text="打开主界面" VerticalAlignment="Center" />
-                    <TextBlock x:Name="MenuOpenHint" Text="左键" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="MenuOpenText" Grid.Column="0" Text="打开主界面" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                    <TextBlock x:Name="MenuOpenHint" Grid.Column="1" Text="左键" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
                                Foreground="{DynamicResource InkMuted}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
             </Button>
 
             <Button Style="{StaticResource TrayMenuItemButton}" Click="OnReconnectClick">
-                <TextBlock x:Name="MenuReconnectText" Text="重新连接遥控器" VerticalAlignment="Center" />
+                <TextBlock x:Name="MenuReconnectText" Text="重新连接遥控器" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             </Button>
 
             <Button Style="{StaticResource TrayMenuItemButton}" Click="OnToggleMappingClick">
                 <Grid>
-                    <TextBlock x:Name="MenuMappingText" Text="启用按键映射" VerticalAlignment="Center" />
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="MenuMappingText" Grid.Column="0" Text="启用按键映射" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
                     <Border x:Name="MappingBadge"
+                            Grid.Column="1"
                             HorizontalAlignment="Right" VerticalAlignment="Center"
                             CornerRadius="8" Padding="7,1.5"
                             Background="{DynamicResource AccentDimBrush}">
