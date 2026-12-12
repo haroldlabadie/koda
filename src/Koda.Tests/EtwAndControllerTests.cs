@@ -523,6 +523,192 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public void VoiceKeyGuard_EnforcesTokensModifiersHoldReleaseAndTimeouts()
+    {
+        bool voiceActive = true;
+        using var guard = new VoiceKeyGuard(() => voiceActive);
+        long now = Environment.TickCount64;
+
+        // Without an F5 shortcut hold, non-injected F5 is blocked during voice while injected passes
+        Assert.True(guard.ShouldBlockF5(isUp: false, isInjected: false, now));
+        Assert.False(guard.ShouldBlockF5(isUp: false, isInjected: true, now));
+
+        // ClickToToggle Ctrl+F5 requires Ctrl down, grants exactly 1 down + 1 up token
+        guard.BeginShortcutHold("Ctrl+F5", isHoldToTalk: false);
+        Assert.True(guard.ShouldBlockF5(isUp: false, isInjected: false, now, _ => false)); // missing Ctrl
+        Assert.False(guard.ShouldBlockF5(isUp: false, isInjected: false, now, vk => vk == Win32InputSender.VK_LCONTROL)); // consumes down token
+        Assert.True(guard.ShouldBlockF5(isUp: false, isInjected: false, now, vk => vk == Win32InputSender.VK_LCONTROL)); // 2nd down (bleed) blocked
+        Assert.False(guard.ShouldBlockF5(isUp: true, isInjected: false, now)); // consumes up token
+        Assert.True(guard.ShouldBlockF5(isUp: true, isInjected: false, now)); // 2nd up blocked
+
+        // HoldToTalk F5 allows 1 down, blocks premature up until PrepareHoldRelease() is called
+        guard.BeginShortcutHold("F5", isHoldToTalk: true);
+        Assert.False(guard.ShouldBlockF5(isUp: false, isInjected: false, now));
+        Assert.True(guard.ShouldBlockF5(isUp: true, isInjected: false, now));
+        guard.PrepareHoldRelease();
+        Assert.False(guard.ShouldBlockF5(isUp: true, isInjected: false, now));
+        Assert.True(guard.ShouldBlockF5(isUp: true, isInjected: false, now));
+
+        // Stale hold expires after 5s when voice is inactive; hard cap expires after 310s even when voice active
+        voiceActive = false;
+        guard.BeginShortcutHold("F5", isHoldToTalk: true);
+        Assert.False(guard.ShouldBlockF5(isUp: false, isInjected: false, Environment.TickCount64 + 6_000));
+
+        voiceActive = true;
+        guard.BeginShortcutHold("F5", isHoldToTalk: true);
+        Assert.True(guard.ShouldBlockF5(isUp: false, isInjected: false, Environment.TickCount64 + 320_000));
+    }
+
+    [Fact]
+    public void KodaController_FastSmartVoiceIgnoresDrainingAndResetsOnCapturePause()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-drain-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher);
+
+            // Pressing pure SmartVoice during Draining must not start or stop
+            link.SetPhaseForTest(VoicePhase.Draining);
+            Assert.True(controller.TryHandleFastSmartVoice(G9N9NButton.Netflix, true));
+            Assert.Equal(0, link.StartCalls);
+            Assert.Equal(0, link.StopCalls);
+            Assert.True(controller.TryHandleFastSmartVoice(G9N9NButton.Netflix, false));
+            Assert.Equal(0, link.StartCalls);
+            Assert.Equal(0, link.StopCalls);
+
+            // Pausing mapping for shortcut capture blocks fast path and clears tracked press state
+            link.SetPhaseForTest(VoicePhase.Idle);
+            Assert.True(controller.TryHandleFastSmartVoice(G9N9NButton.Netflix, true));
+            Assert.Equal(1, link.StartCalls);
+
+            controller.IsMappingPausedForCapture = true;
+            Assert.False(controller.TryHandleFastSmartVoice(G9N9NButton.Netflix, true));
+            Assert.Equal(0, link.StopCalls);
+
+            controller.IsMappingPausedForCapture = false;
+            // Releasing the earlier press after pause reset must not stop voice
+            Assert.True(controller.TryHandleFastSmartVoice(G9N9NButton.Netflix, false));
+            Assert.Equal(0, link.StopCalls);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_DictationSync_RapidStartStopBeforeQueueRunsDoesNotLeakClick()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-race-" + Guid.NewGuid().ToString("N"));
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var monitor = new BlockingDictationMonitor(entered, release);
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher, monitor,
+                dictationSyncPollMs: 30, dictationInactiveStopMs: 120, dictationStopGraceMs: 100);
+
+            await link.StartVoiceAsync("Button:Netflix");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(2)), "Expected start dictation task to enter probe");
+
+            // Stop voice while start task is still probing before StartDispatched is set
+            await link.StopVoiceAsync();
+            release.Set();
+
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(0, injector.ClickCount);
+            Assert.Equal(0, injector.DownCount);
+            Assert.Equal(0, injector.ReleaseCount);
+        }
+        finally
+        {
+            release.Set();
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_HoldToTalkDictation_SendsDownAndReleaseCleanly()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-hold-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            store.Update(cfg =>
+            {
+                cfg.Voice.TriggerStyle = DictationTriggerStyle.HoldToTalk;
+                cfg.Voice.Shortcut = "F5";
+            });
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher);
+
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(1, injector.DownCount);
+            Assert.Equal(0, injector.ReleaseCount);
+
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(1, injector.DownCount);
+            Assert.Equal(1, injector.ReleaseCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_DisposeUnsubscribesAndRecoverEtwAbortsWhenNotReady()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-disp-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink { IsReadyOverride = false };
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher);
+
+            // RecoverEtwAsync aborts immediately when link is not ready
+            Assert.False(await controller.RecoverEtwAsync("test", overrideDelayMs: 0));
+
+            int eventsAfterDispose = 0;
+            controller.StateChanged += () => eventsAfterDispose++;
+            controller.VoicePhaseChanged += _ => eventsAfterDispose++;
+            controller.ConnectionChanged += (_, _) => eventsAfterDispose++;
+
+            controller.Dispose();
+            controller.Dispose(); // idempotent
+
+            // Late link/config callbacks after Dispose must not throw or dispatch events
+            link.EmitLateEventsForTest();
+            store.Update(cfg => cfg.CustomMappingEnabled = false);
+            Assert.Equal(0, eventsAfterDispose);
+            Assert.Equal(0, injector.ClickCount);
+            Assert.False(await controller.RecoverEtwAsync("after-dispose", overrideDelayMs: 0));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private sealed class HangingAudioSink(ManualResetEventSlim unblock) : IAudioSink
     {
         public bool IsPlaying => true;
@@ -622,13 +808,24 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
             engine == DictationEngine.Custom ? default : Current;
     }
 
+    private sealed class BlockingDictationMonitor(ManualResetEventSlim entered, ManualResetEventSlim release) : IDictationStateMonitor
+    {
+        public DictationCaptureSnapshot Probe(DictationEngine engine)
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+            return new DictationCaptureSnapshot(true, false, false, false, true);
+        }
+    }
+
     private sealed class FakeLink : IG9N9NLink
     {
         public int StartCalls { get; private set; }
         public int StopCalls { get; private set; }
-        public bool IsConnected => true;
-        public bool IsReady => true;
-        public ConnectionState ConnectionState => ConnectionState.Connected;
+        public bool IsReadyOverride { get; set; } = true;
+        public bool IsConnected => IsReadyOverride;
+        public bool IsReady => IsReadyOverride;
+        public ConnectionState ConnectionState => IsReadyOverride ? ConnectionState.Connected : ConnectionState.Disconnected;
         public string ConnectionDetail => "Chromecast Remote";
         public VoicePhase Phase { get; private set; } = VoicePhase.Idle;
         public ulong ConnectedAddress => 0x112233445566UL;
@@ -651,6 +848,19 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
         public event Action<VoiceSessionTelemetry?>? VoiceEnded;
         public event Action<string>? DiagnosticNotice;
         public event Action? DeviceInfoUpdated;
+
+        public void SetPhaseForTest(VoicePhase phase) => Phase = phase;
+
+        public void EmitLateEventsForTest()
+        {
+            ConnectionChanged?.Invoke(false, "disconnected");
+            PhaseChanged?.Invoke(VoicePhase.Streaming);
+            AudioLevelChanged?.Invoke(0.5f);
+            VoiceStarted?.Invoke();
+            VoiceEnded?.Invoke(null);
+            DiagnosticNotice?.Invoke("late");
+            DeviceInfoUpdated?.Invoke();
+        }
 
         public Task<IReadOnlyList<DiscoveredRemote>> FindPairedRemotesAsync(CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<DiscoveredRemote>>([]);

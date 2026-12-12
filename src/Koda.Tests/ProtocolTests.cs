@@ -121,7 +121,31 @@ public sealed class ProtocolTests
 
         // 0x011B delayed-tap compensation (1000..1500 ms with NO audio received)
         state.BeginPhysicalPress(4000);
-        Assert.True(state.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, nowMs: 5250, is011BFirmware: true, out _));
+        Assert.True(state.TryBeginReopenOnStop(isRemoteStop: true, localCloseRequested: false, nowMs: 5250, is011BFirmware: true, out ulong reopenGen));
         Assert.True(state.IsAwaitingReopen);
+        Assert.False(state.TryEnterHandsFree(reopenGen + 1));
+        Assert.True(state.IsAwaitingReopen);
+        Assert.True(state.TryEnterHandsFree(reopenGen));
+        Assert.True(state.IsHandsFree);
+        Assert.False(state.IsCurrentGeneration(reopenGen));
+    }
+
+    [Fact]
+    public void AtvvProtocol_RejectsTruncatedAudioStartAndBoundsAccumulatorBuffer()
+    {
+        // 1-byte AudioStart is valid legacy header; 2-byte truncated header must be rejected
+        Assert.True(AtvvProtocol.ParseAudioStart([0x04], out byte i1, out byte c1, out byte s1));
+        Assert.Equal(0, i1);
+        Assert.Equal(AtvvProtocol.CodecAdpcm16k, c1);
+        Assert.Equal(0, s1);
+        Assert.False(AtvvProtocol.ParseAudioStart([0x04, 0x03], out _, out _, out _));
+
+        // Oversized chunk triggers packet loss resync rather than unbounded growth
+        var acc = new AtvvFrameAccumulator();
+        int emitted = 0;
+        acc.Append(new byte[AtvvFrameAccumulator.MaxBufferBytes + 1], 120, _ => emitted++);
+        Assert.True(acc.IsAwaitingResync);
+        Assert.Equal(0, acc.PendingCount);
+        Assert.Equal(0, emitted);
     }
 }

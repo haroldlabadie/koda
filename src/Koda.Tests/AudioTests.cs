@@ -147,4 +147,35 @@ public sealed class AudioTests
         Assert.True(policy.ShouldRenew(257_500, out var r3, out _));
         Assert.Equal(RenewalTriggerReason.HardDeadline, r3);
     }
+
+    [Fact]
+    public void VoiceRenewalPolicy_IgnoresUninitializedStateAndHandlesZeroTickSilence()
+    {
+        var policy = new VoiceRenewalPolicy();
+        Assert.False(policy.ShouldRenew(100_000, out var uninitReason, out long uninitPause));
+        Assert.Equal(RenewalTriggerReason.None, uninitReason);
+        Assert.Equal(0, uninitPause);
+
+        // Quiet starting exactly at tick 0 must still be tracked as silence
+        policy.Reset(0);
+        policy.ObserveFrame(0.005f, 0);
+        Assert.True(policy.ShouldRenew(45_000, out var reason, out long pauseMs));
+        Assert.Equal(RenewalTriggerReason.SpeechPause, reason);
+        Assert.Equal(45_000, pauseMs);
+    }
+
+    [Fact]
+    public void GainAdvisor_HandlesNonFiniteCurrentGainSafely()
+    {
+        var advisor = new GainAdvisor();
+        advisor.RecordSession(new VoiceSessionTelemetry(DateTime.Now, 20, 60, 5000, 300, 0.8f, 0, "Netflix", false, RawSpeechPeak: 0.42f));
+
+        var nanAdvice = advisor.Evaluate(double.NaN);
+        Assert.NotEqual(GainAdviceKind.Pending, nanAdvice.Kind);
+        Assert.InRange(nanAdvice.EstimatedPeakPercent, 0, 100);
+
+        var infAdvice = advisor.Evaluate(double.PositiveInfinity);
+        Assert.NotEqual(GainAdviceKind.Pending, infAdvice.Kind);
+        Assert.InRange(infAdvice.EstimatedPeakPercent, 0, 100);
+    }
 }

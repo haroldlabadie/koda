@@ -1,9 +1,12 @@
 using System.IO;
+using System.Windows.Input;
+using Koda.App.Services;
 using Koda.Core.Config;
 using Koda.Core.Localization;
 using Koda.Core.Mapping;
 using Koda.Core.Protocol;
 using Koda.Windows.Input;
+using Koda.Windows.Integration;
 using Xunit;
 
 namespace Koda.Tests;
@@ -235,5 +238,199 @@ public sealed class MappingAndConfigTests
             KodaStrings.Apply(previous);
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void ConfigStore_CorruptJsonBacksUpAndRecoversDefaults()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"koda-corrupt-{Guid.NewGuid():N}");
+        string path = Path.Combine(tempDir, "config.json");
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            File.WriteAllText(path, "{ invalid json");
+
+            var store = new ConfigStore(path);
+            Assert.Equal(AppThemeMode.Dark, store.Current.Theme);
+            Assert.True(File.Exists(path + ".corrupt"));
+            Assert.Equal("{ invalid json", File.ReadAllText(path + ".corrupt"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConfigStore_ReadBindingClonesWithoutMutatingAndNormalizesDuplicates()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"koda-norm-{Guid.NewGuid():N}");
+        string path = Path.Combine(tempDir, "config.json");
+        try
+        {
+            var store = new ConfigStore(path);
+            store.Update(cfg =>
+            {
+                cfg.Bindings.RemoveAll(b => b.Button == G9N9NButton.Power);
+                cfg.Bindings.Add(new ButtonBinding { Button = G9N9NButton.None });
+                cfg.Bindings.Add(new ButtonBinding { Button = G9N9NButton.Back, SingleClick = new ActionSpec { Kind = ActionKind.Enter } });
+            });
+
+            int countBefore = store.Current.Bindings.Count;
+            var missing = store.ReadBinding(G9N9NButton.Power);
+            Assert.Equal(G9N9NButton.Power, missing.Button);
+            Assert.Equal(ActionKind.None, missing.SingleClick.Kind);
+            Assert.Equal(countBefore, store.Current.Bindings.Count);
+
+            // Mutating returned clone must not alter store state
+            missing.SingleClick.Kind = ActionKind.Escape;
+            Assert.Equal(ActionKind.None, store.ReadBinding(G9N9NButton.Power).SingleClick.Kind);
+
+            // Duplicate Back entry and None button were stripped during normalization
+            var snap = store.ReadBindingsSnapshot();
+            Assert.DoesNotContain(snap, b => b.Button == G9N9NButton.None);
+            Assert.Single(snap, b => b.Button == G9N9NButton.Back);
+            Assert.Equal(ActionKind.Escape, store.ReadBinding(G9N9NButton.Back).SingleClick.Kind);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConfigStore_IsolatesThrowingSavedSubscribers()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"koda-sub-{Guid.NewGuid():N}");
+        string path = Path.Combine(tempDir, "config.json");
+        try
+        {
+            var store = new ConfigStore(path);
+            int secondCalled = 0;
+            store.Saved += () => throw new InvalidOperationException("boom");
+            store.Saved += () => secondCalled++;
+
+            store.Update(cfg => cfg.CustomMappingEnabled = false);
+            Assert.Equal(1, secondCalled);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GestureEngine_ResetCancelsPendingTimersAndSupportsReentrantReset()
+    {
+        var sched = new FakeScheduler();
+        var fired = new List<ActionKind>();
+        GestureEngine? engine = null;
+        engine = new GestureEngine(sched.Schedule, (_, spec) =>
+        {
+            fired.Add(spec.Kind);
+            // Re-entrant Reset inside execute callback must not deadlock
+            engine!.Reset();
+        });
+
+        var binding = new ButtonBinding
+        {
+            Button = G9N9NButton.YouTube,
+            SingleClick = new ActionSpec { Kind = ActionKind.PreviousTrack },
+            DoubleClick = new ActionSpec { Kind = ActionKind.NextTrack },
+            LongPress = new ActionSpec { Kind = ActionKind.PlayPause }
+        };
+
+        // Reset while waiting for long press cancels pending long-press action
+        engine.HandleDown(binding);
+        engine.Reset();
+        sched.Advance(GestureEngine.LongPressThresholdMs * 2);
+        Assert.Empty(fired);
+
+        // Reset inside double-click execute callback completes without deadlock
+        engine.HandleDown(binding);
+        engine.HandleUp(G9N9NButton.YouTube);
+        sched.Advance(50);
+        engine.HandleDown(binding);
+        Assert.Equal([ActionKind.NextTrack], fired);
+        sched.Advance(500);
+        Assert.Single(fired);
+    }
+
+    [Fact]
+    public void GestureEngine_RepeatsAfterLongThresholdWhenDoubleClickAlsoConfigured()
+    {
+        var sched = new FakeScheduler();
+        var fired = new List<ActionKind>();
+        var engine = new GestureEngine(sched.Schedule, (_, spec) => fired.Add(spec.Kind));
+
+        var binding = new ButtonBinding
+        {
+            Button = G9N9NButton.Up,
+            SingleClick = new ActionSpec { Kind = ActionKind.ArrowUp },
+            DoubleClick = new ActionSpec { Kind = ActionKind.TaskView },
+            LongPress = new ActionSpec { Kind = ActionKind.RepeatSingleClick }
+        };
+
+        // Hold past long-press threshold begins repeating without double-click misfire
+        engine.HandleDown(binding);
+        Assert.Empty(fired);
+        sched.Advance(GestureEngine.LongPressThresholdMs + GestureEngine.RepeatIntervalMs * 2);
+        Assert.Equal(3, fired.Count);
+        Assert.All(fired, k => Assert.Equal(ActionKind.ArrowUp, k));
+
+        engine.HandleUp(G9N9NButton.Up);
+        sched.Advance(500);
+        Assert.Equal(3, fired.Count);
+    }
+
+    [Theory]
+    [InlineData("Ctrl++A")]
+    [InlineData("Ctrl+")]
+    [InlineData("+A")]
+    [InlineData("A+B")]
+    public void ShortcutParser_RejectsMalformedShortcuts(string shortcut)
+    {
+        Assert.False(Win32InputSender.TryParseShortcut(shortcut, out _, out _));
+    }
+
+    [Fact]
+    public void ShortcutRecorder_IgnoresRepeatsPrunesStaleModifiersAndResolvesTabAndIme()
+    {
+        var rec = new ShortcutRecorder();
+
+        // Right-side modifier with matching ModifierKeys flag must not be shadowed as Alt+RAlt
+        Assert.True(rec.OnKeyDown(Key.System, Key.RightAlt, ModifierKeys.Alt, out var rAltPrev, out var rAltCommit));
+        Assert.Equal("RAlt", rAltPrev);
+        Assert.Null(rAltCommit);
+        Assert.True(rec.OnKeyUp(Key.System, Key.RightAlt, out var rAltReleased));
+        Assert.Equal("RAlt", rAltReleased);
+
+        // Stale modifier (e.g. lost KeyUp after Alt+Tab) is pruned when activeModifiers is None
+        Assert.True(rec.OnKeyDown(Key.System, Key.LeftAlt, ModifierKeys.None, out _, out _));
+        Assert.True(rec.OnKeyDown(Key.F5, Key.None, ModifierKeys.None, out _, out var f5Commit));
+        Assert.Equal("F5", f5Commit);
+
+        // Auto-repeat after commit is ignored and does not re-commit
+        Assert.True(rec.OnKeyDown(Key.F5, Key.None, ModifierKeys.None, out var repPrev, out var repCommit, isRepeat: true));
+        Assert.Null(repPrev);
+        Assert.Null(repCommit);
+
+        // Key.Tab resets pending modifiers and lets Tab focus navigation proceed
+        Assert.True(rec.OnKeyDown(Key.LeftCtrl, Key.None, ModifierKeys.None, out _, out _));
+        Assert.False(rec.OnKeyDown(Key.Tab, Key.None, ModifierKeys.Control, out _, out _));
+        Assert.False(rec.OnKeyUp(Key.LeftCtrl, Key.None, out _));
+
+        // Key.ImeProcessed resolves via imeProcessedKey
+        Assert.True(rec.OnKeyDown(Key.ImeProcessed, Key.None, ModifierKeys.Windows, out _, out var imeCommit, imeProcessedKey: Key.H));
+        Assert.Equal("Win+H", imeCommit);
+    }
+
+    [Fact]
+    public void StartupRegistry_BuildTaskXmlEscapesSpecialCharacters()
+    {
+        string xml = StartupRegistry.BuildTaskXml(@"C:\Tools\Koda & <Test>\Koda.exe");
+        Assert.Contains(@"<Command>C:\Tools\Koda &amp; &lt;Test&gt;\Koda.exe</Command>", xml);
+        Assert.Contains("<Arguments>--minimized</Arguments>", xml);
+        Assert.Contains("<RunLevel>HighestAvailable</RunLevel>", xml);
     }
 }
