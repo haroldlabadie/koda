@@ -74,7 +74,7 @@ public partial class RemoteCanvasControl : UserControl
     private void RefreshStaticTooltips()
     {
         BtnAssistant.ToolTip = KodaStrings.T("语音键（遥控器自带）", "Assistant (built-in voice key)");
-        StatusLedDot.ToolTip = KodaStrings.T("状态指示灯 / 麦克风孔", "Status LED / Microphone Port");
+        StatusLedDot.ToolTip = KodaStrings.T("状态指示灯", "Status LED");
     }
 
     public void UpdateFromConfig(KodaConfig config)
