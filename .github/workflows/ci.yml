@@ -24,3 +24,13 @@ jobs:
 
       - name: Run unit tests
         run: dotnet test Koda.slnx -c Release --no-build --nologo
+
+      - name: Run headless WPF UI self-test
+        shell: pwsh
+        run: |
+          $res = Join-Path $env:TEMP "koda_ui_selftest_result.txt"
+          if (Test-Path $res) { Remove-Item $res -Force }
+          dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --self-test-ui
+          $code = $LASTEXITCODE
+          if (Test-Path $res) { Get-Content $res }
+          if ($code -ne 0) { exit $code }
