@@ -15,7 +15,7 @@
 - **用户配置**：`%APPDATA%\Koda\config.json`
 - **运行日志**：`%APPDATA%\Koda\logs\koda.log`（多数连接、录音与按键问题可直接通过末尾 100 行日志定位）
 - **默认安装目录**：`%ProgramFiles%\Koda\Koda.exe`
-- **本地单文件输出**：`publish\win-x64-single\Koda.exe`（不纳入 Git 跟踪）
+- **本地唯一单文件输出**：`publish\Koda.exe`（不纳入 Git 跟踪；由 `scripts\publish.ps1` 固定覆盖该文件，禁止新建 `publish\win-x64-v*`、`latest`、`single` 等临时版本子目录）
 
 ## 实测硬件指纹（珠海杰理 `0x011B`）
 
@@ -43,8 +43,8 @@ dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --self-test
 # 3. 重新生成中英文深浅色界面截图
 dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --render-preview docs\images
 
-# 4. 本地打包单文件可执行程序
-.\scripts\publish.ps1 -SingleFile -OutputDir publish\win-x64-single
+# 4. 本地打包单文件可执行程序（固定覆盖 publish\Koda.exe）
+.\scripts\publish.ps1
 ```
 
 ## 代码修改约束

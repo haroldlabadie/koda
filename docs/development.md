@@ -75,8 +75,8 @@ dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --render-ve
 使用 `scripts/publish.ps1` 构建本地发布产物：
 
 ```powershell
-# 生成单文件 Release 可执行程序（输出到 publish\win-x64-single\Koda.exe）
-.\scripts\publish.ps1 -SingleFile -OutputDir publish\win-x64-single
+# 生成单文件 Release 可执行程序（固定覆盖输出到 publish\Koda.exe；旧版正在运行时自动改名为 .old 并在下次清理）
+.\scripts\publish.ps1
 
 # 同时生成单文件程序与 Inno Setup 安装包（需安装 Inno Setup 6）
 .\scripts\publish.ps1 -BuildInstaller
@@ -84,8 +84,8 @@ dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --render-ve
 
 ### GitHub Actions 流水线
 
-- **持续集成（`.github/workflows/ci.yml`）**：在推送到 `main` 或发起针对 `main` 的 PR 时触发，在 `windows-latest` Runner 上安装 .NET 10 SDK，依次执行 `dotnet build Koda.slnx -c Release` 和 `dotnet test Koda.slnx -c Release --no-build`。
-- **版本发布（`.github/workflows/release.yml`）**：推送 `v*` 语义化标签（如 `v0.1.0`）或手动触发 `workflow_dispatch` 时运行。自动完成构建、单元测试、单文件发布、Inno Setup 安装包编译、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
+- **持续集成（`.github/workflows/ci.yml`）**：在推送到 `main` 或发起针对 `main` 的 PR 时触发，在 `windows-latest` Runner 上安装 .NET 10 SDK，依次执行 `dotnet build Koda.slnx -c Release`、`dotnet test Koda.slnx -c Release --no-build` 和无头 WPF 界面自检（`Koda.dll --self-test-ui`）。
+- **版本发布（`.github/workflows/release.yml`）**：推送 `v*` 语义化标签（如 `v0.1.0`）或手动触发 `workflow_dispatch` 时运行。自动完成构建、单元测试、无头 WPF 界面自检、单文件发布、Inno Setup 安装包编译、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
 
 ---
 

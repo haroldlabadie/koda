@@ -1,7 +1,7 @@
 param(
     [string]$Runtime = 'win-x64',
     [string]$Configuration = 'Release',
-    [string]$OutputDir = (Join-Path $PSScriptRoot '..\publish\win-x64'),
+    [string]$OutputDir = (Join-Path $PSScriptRoot '..\publish'),
     [string]$Version = '',
     [switch]$SingleFile,
     [switch]$BuildInstaller
@@ -19,11 +19,28 @@ if (-not $dotnet) {
     }
 }
 
+$useSingleFile = (-not $PSBoundParameters.ContainsKey('SingleFile')) -or $SingleFile.IsPresent -or $BuildInstaller.IsPresent
+
 $project = Join-Path $PSScriptRoot '..\src\Koda.App\Koda.App.csproj'
+$publishRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\publish'))
 $resolvedOut = [System.IO.Path]::GetFullPath($OutputDir)
 
-if (Test-Path $resolvedOut) {
-    Remove-Item -Recurse -Force $resolvedOut
+New-Item -ItemType Directory -Force -Path $resolvedOut | Out-Null
+
+if ($useSingleFile) {
+    $stageDir = Join-Path $resolvedOut '_staging'
+    if (Test-Path $stageDir) {
+        Remove-Item -Recurse -Force $stageDir
+    }
+    $publishTargetDir = $stageDir
+} else {
+    if ($resolvedOut -eq $publishRoot) {
+        throw 'Multi-file publish (-SingleFile:$false) requires a dedicated -OutputDir subdirectory rather than the publish root.'
+    }
+    if (Test-Path $resolvedOut) {
+        Remove-Item -Recurse -Force $resolvedOut
+    }
+    $publishTargetDir = $resolvedOut
 }
 
 $argsList = @(
@@ -33,7 +50,7 @@ $argsList = @(
     '--self-contained', 'true',
     '-p:DebugType=None',
     '-p:DebugSymbols=false',
-    '-o', $resolvedOut,
+    '-o', $publishTargetDir,
     '--nologo'
 )
 
@@ -41,7 +58,7 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
     $argsList += "-p:Version=$Version"
 }
 
-if ($SingleFile -or $BuildInstaller) {
+if ($useSingleFile) {
     $argsList += @(
         '-p:PublishSingleFile=true',
         '-p:IncludeNativeLibrariesForSelfExtract=true',
@@ -49,13 +66,55 @@ if ($SingleFile -or $BuildInstaller) {
     )
 }
 
-Write-Host "Publishing Koda ($Configuration, $Runtime, self-contained$(if ($SingleFile -or $BuildInstaller) { ', single-file' })) -> $resolvedOut"
+Write-Host "Publishing Koda ($Configuration, $Runtime, self-contained$(if ($useSingleFile) { ', single-file' })) -> $resolvedOut"
 & $dotnet @argsList
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
 $exePath = Join-Path $resolvedOut 'Koda.exe'
+
+if ($useSingleFile) {
+    # Best-effort cleanup of any previous locked-exe backups once the old process has exited
+    Get-ChildItem -Path $resolvedOut -Filter 'Koda.exe*.old' -ErrorAction SilentlyContinue | ForEach-Object {
+        try { Remove-Item -Force $_.FullName -ErrorAction Stop } catch { }
+    }
+
+    $stagedExe = Join-Path $stageDir 'Koda.exe'
+    if (-not (Test-Path $stagedExe)) {
+        throw "Expected single-file binary not found: $stagedExe"
+    }
+
+    $movedRunningOld = $false
+    if (Test-Path $exePath) {
+        try {
+            Remove-Item -Force $exePath -ErrorAction Stop
+        } catch {
+            # On Windows NTFS, a running exe cannot be overwritten directly,
+            # but it CAN be renamed aside so the canonical path always holds the latest build.
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            $backupPath = Join-Path $resolvedOut "Koda.exe.$stamp.old"
+            Move-Item -Force $exePath $backupPath -ErrorAction Stop
+            $movedRunningOld = $true
+        }
+    }
+
+    Move-Item -Force $stagedExe $exePath
+
+    # Copy any accompanying subdirectories (such as licenses/) if produced
+    Get-ChildItem -Path $stageDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        $dstSub = Join-Path $resolvedOut $_.Name
+        if (Test-Path $dstSub) { Remove-Item -Recurse -Force $dstSub }
+        Move-Item -Force $_.FullName $dstSub
+    }
+
+    Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
+
+    if ($movedRunningOld) {
+        Write-Host "Note: Running Koda.exe was renamed to Koda.exe.*.old; restart Koda to launch the new build."
+    }
+}
+
 Write-Host "Done: $exePath"
 
 if ($BuildInstaller) {
