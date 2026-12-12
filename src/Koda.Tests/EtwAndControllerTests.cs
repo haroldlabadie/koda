@@ -5,6 +5,7 @@ using Koda.App.Services;
 using Koda.Core.Config;
 using Koda.Core.Diagnostics;
 using Koda.Core.Interfaces;
+using Koda.Core.Localization;
 using Koda.Core.Protocol;
 using Koda.Windows.Audio;
 using Koda.Windows.Input;
@@ -13,6 +14,7 @@ using Xunit.Abstractions;
 
 namespace Koda.Tests;
 
+[Collection("Localization")]
 public sealed class EtwAndControllerTests(ITestOutputHelper output)
 {
     private static byte[] BuildAclAttPacket(ushort connHandle, byte[] attPayload)
@@ -346,6 +348,7 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
     public async Task KodaController_RaisesUipiNoticeWhenKodaForegroundDuringWeChatDictation()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "koda-uipi-" + Guid.NewGuid().ToString("N"));
+        var previousLanguage = KodaStrings.CurrentLanguage;
         try
         {
             var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
@@ -363,6 +366,7 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
                 isOwnProcessForeground: () => kodaFg);
             controller.NoticeRaised += msg => notices.Add(msg);
 
+            KodaStrings.Apply(AppLanguage.ZhCn);
             await link.StartVoiceAsync("Button:Netflix");
             await controller.WaitForDictationQueueAsync();
             Assert.Contains(notices, n => n.Contains("微信输入法") && n.Contains("安全隔离"));
@@ -371,16 +375,26 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
             await controller.WaitForDictationQueueAsync();
 
             notices.Clear();
+            KodaStrings.Apply(AppLanguage.EnUs);
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.Contains(notices, n => n.Contains("WeChat Input") && n.Contains("UIPI"));
+
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+
+            notices.Clear();
             kodaFg = false;
             await link.StartVoiceAsync("Button:Netflix");
             await controller.WaitForDictationQueueAsync();
-            Assert.DoesNotContain(notices, n => n.Contains("安全隔离"));
+            Assert.DoesNotContain(notices, n => n.Contains("UIPI") || n.Contains("安全隔离"));
 
             await link.StopVoiceAsync();
             await controller.WaitForDictationQueueAsync();
         }
         finally
         {
+            KodaStrings.Apply(previousLanguage);
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
     }

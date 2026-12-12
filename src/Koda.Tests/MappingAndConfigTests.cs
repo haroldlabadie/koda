@@ -8,6 +8,10 @@ using Xunit;
 
 namespace Koda.Tests;
 
+[CollectionDefinition("Localization", DisableParallelization = true)]
+public sealed class LocalizationCollectionDefinition;
+
+[Collection("Localization")]
 public sealed class MappingAndConfigTests
 {
     private sealed class FakeScheduler
