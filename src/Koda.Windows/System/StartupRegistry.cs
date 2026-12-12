@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security;
+using System.Text;
 using Microsoft.Win32;
 using Koda.Core.Diagnostics;
 
@@ -9,10 +11,19 @@ public static class StartupRegistry
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "Koda";
     private const string TaskName = "KodaAutoStart";
+    private const int TimeoutExitCode = int.MinValue;
+    private const int StartFailedExitCode = int.MinValue + 1;
+
+    private enum TaskQueryResult
+    {
+        Found,
+        NotFound,
+        Failed
+    }
 
     public static bool IsEnabled()
     {
-        if (HasScheduledTask()) return true;
+        if (QueryScheduledTask() == TaskQueryResult.Found) return true;
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false);
@@ -26,34 +37,53 @@ public static class StartupRegistry
 
     public static bool SetEnabled(bool enabled)
     {
-        // Clean up legacy HKCU Run entry (Windows UAC silently skips elevated apps in HKCU Run)
-        RemoveLegacyRunValue();
-
         try
         {
             if (enabled)
             {
                 string? exe = Environment.ProcessPath;
                 if (string.IsNullOrEmpty(exe)) return false;
-                string tr = $"\\\"{exe}\\\" --minimized";
-                int code = RunSchtasks($"/Create /F /TN \"{TaskName}\" /TR \"{tr}\" /SC ONLOGON /RL HIGHEST");
-                if (code == 0)
+
+                string xmlPath = Path.Combine(Path.GetTempPath(), $"koda-startup-{Guid.NewGuid():N}.xml");
+                try
                 {
-                    KodaLog.Info("Startup", $"Registered elevated logon task '{TaskName}'");
-                    return true;
+                    File.WriteAllText(xmlPath, BuildTaskXml(exe), Encoding.Unicode);
+                    int code = RunSchtasks($"/Create /F /TN \"{TaskName}\" /XML \"{xmlPath}\"");
+                    if (code == 0)
+                    {
+                        // Clean up legacy HKCU Run entry only after the elevated logon task is registered.
+                        RemoveLegacyRunValue();
+                        KodaLog.Info("Startup", $"Registered elevated logon task '{TaskName}'");
+                        return true;
+                    }
+                    KodaLog.Warn("Startup", $"schtasks /Create failed with exit code {code}");
+                    return false;
                 }
-                KodaLog.Warn("Startup", $"schtasks /Create failed with exit code {code}");
-                return false;
+                finally
+                {
+                    try { if (File.Exists(xmlPath)) File.Delete(xmlPath); } catch { }
+                }
             }
             else
             {
                 int code = RunSchtasks($"/Delete /F /TN \"{TaskName}\"");
-                if (code != 0 && HasScheduledTask())
+                if (code == 0)
                 {
-                    KodaLog.Warn("Startup", $"schtasks /Delete failed with exit code {code}");
+                    RemoveLegacyRunValue();
+                    return true;
+                }
+                if (code is TimeoutExitCode or StartFailedExitCode)
+                {
+                    KodaLog.Warn("Startup", $"schtasks /Delete failed ({code})");
                     return false;
                 }
-                return true;
+                if (QueryScheduledTask() == TaskQueryResult.NotFound)
+                {
+                    RemoveLegacyRunValue();
+                    return true;
+                }
+                KodaLog.Warn("Startup", $"schtasks /Delete failed with exit code {code}");
+                return false;
             }
         }
         catch (Exception ex)
@@ -63,15 +93,71 @@ public static class StartupRegistry
         }
     }
 
-    private static bool HasScheduledTask()
+    internal static string BuildTaskXml(string exePath)
+    {
+        string rawUser = string.IsNullOrWhiteSpace(Environment.UserDomainName)
+            ? Environment.UserName
+            : $"{Environment.UserDomainName}\\{Environment.UserName}";
+        string userId = SecurityElement.Escape(rawUser) ?? string.Empty;
+        string escapedExe = SecurityElement.Escape(exePath) ?? string.Empty;
+
+        return $"""
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <Triggers>
+                <LogonTrigger>
+                  <Enabled>true</Enabled>
+                  <UserId>{userId}</UserId>
+                </LogonTrigger>
+              </Triggers>
+              <Principals>
+                <Principal id="Author">
+                  <UserId>{userId}</UserId>
+                  <LogonType>InteractiveToken</LogonType>
+                  <RunLevel>HighestAvailable</RunLevel>
+                </Principal>
+              </Principals>
+              <Settings>
+                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+                <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+                <AllowHardTerminate>true</AllowHardTerminate>
+                <StartWhenAvailable>false</StartWhenAvailable>
+                <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+                <IdleSettings>
+                  <StopOnIdleEnd>false</StopOnIdleEnd>
+                  <RestartOnIdle>false</RestartOnIdle>
+                </IdleSettings>
+                <AllowStartOnDemand>true</AllowStartOnDemand>
+                <Enabled>true</Enabled>
+                <Hidden>false</Hidden>
+                <RunOnlyIfIdle>false</RunOnlyIfIdle>
+                <WakeToRun>false</WakeToRun>
+                <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+                <Priority>7</Priority>
+              </Settings>
+              <Actions Context="Author">
+                <Exec>
+                  <Command>{escapedExe}</Command>
+                  <Arguments>--minimized</Arguments>
+                </Exec>
+              </Actions>
+            </Task>
+            """;
+    }
+
+    private static TaskQueryResult QueryScheduledTask()
     {
         try
         {
-            return RunSchtasks($"/Query /TN \"{TaskName}\"") == 0;
+            int code = RunSchtasks($"/Query /TN \"{TaskName}\"");
+            if (code == 0) return TaskQueryResult.Found;
+            if (code is TimeoutExitCode or StartFailedExitCode) return TaskQueryResult.Failed;
+            return TaskQueryResult.NotFound;
         }
         catch
         {
-            return false;
+            return TaskQueryResult.Failed;
         }
     }
 
@@ -87,17 +173,21 @@ public static class StartupRegistry
 
     private static int RunSchtasks(string arguments)
     {
+        string schtasksPath = Path.Combine(Environment.SystemDirectory, "schtasks.exe");
         using var proc = Process.Start(new ProcessStartInfo
         {
-            FileName = "schtasks.exe",
+            FileName = schtasksPath,
             Arguments = arguments,
             UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
+            CreateNoWindow = true
         });
-        if (proc == null) return -1;
-        proc.WaitForExit(5000);
-        return proc.HasExited ? proc.ExitCode : -1;
+        if (proc == null) return StartFailedExitCode;
+        if (!proc.WaitForExit(5000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            try { proc.WaitForExit(1000); } catch { }
+            return TimeoutExitCode;
+        }
+        return proc.ExitCode;
     }
 }

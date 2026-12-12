@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Koda.Core.Diagnostics;
 using Microsoft.Win32.SafeHandles;
 
 namespace Koda.Windows.Timing;
@@ -90,19 +91,31 @@ public static class HighResolutionDelay
 
         var waitHandle = new TimerWaitHandle(timerHandle);
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int cleanedUp = 0;
+        var gate = new object();
+        bool cleanedUp = false;
         RegisteredWaitHandle? registeredWait = null;
         CancellationTokenRegistration ctr = default;
 
         void Cleanup()
         {
-            if (Interlocked.Exchange(ref cleanedUp, 1) != 0) return;
-            ctr.Dispose();
-            registeredWait?.Unregister(null);
+            RegisteredWaitHandle? toUnregister;
+            CancellationTokenRegistration ctrToDispose;
+            lock (gate)
+            {
+                if (cleanedUp) return;
+                cleanedUp = true;
+                toUnregister = registeredWait;
+                registeredWait = null;
+                ctrToDispose = ctr;
+                ctr = default;
+            }
+
+            ctrToDispose.Dispose();
+            toUnregister?.Unregister(null);
             waitHandle.Dispose();
         }
 
-        registeredWait = ThreadPool.RegisterWaitForSingleObject(
+        var rwh = ThreadPool.RegisterWaitForSingleObject(
             waitHandle,
             (_, _) =>
             {
@@ -113,20 +126,31 @@ public static class HighResolutionDelay
             millisecondsTimeOutInterval: Timeout.Infinite,
             executeOnlyOnce: true);
 
-        if (Volatile.Read(ref cleanedUp) != 0)
+        bool alreadyCleaned;
+        lock (gate)
         {
-            registeredWait.Unregister(null);
+            alreadyCleaned = cleanedUp;
+            if (!alreadyCleaned) registeredWait = rwh;
+        }
+        if (alreadyCleaned)
+        {
+            rwh.Unregister(null);
             return tcs.Task;
         }
 
         if (cancellationToken.CanBeCanceled)
         {
-            ctr = cancellationToken.Register(() =>
+            var reg = cancellationToken.Register(() =>
             {
                 Cleanup();
                 tcs.TrySetCanceled(cancellationToken);
             });
-            if (Volatile.Read(ref cleanedUp) != 0) ctr.Dispose();
+            lock (gate)
+            {
+                alreadyCleaned = cleanedUp;
+                if (!alreadyCleaned) ctr = reg;
+            }
+            if (alreadyCleaned) reg.Dispose();
         }
 
         return tcs.Task;
@@ -176,11 +200,16 @@ public static class HighResolutionDelay
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+                catch (Exception ex)
+                {
+                    KodaLog.Warn("HighResDelay", $"{threadName} failed: {ex.Message}");
+                }
                 finally
                 {
                     if (cancelRef) cancelHandle.DangerousRelease();
                     if (timerRef) timer.DangerousRelease();
-                    onExit?.Invoke();
+                    try { onExit?.Invoke(); }
+                    catch (Exception ex) { KodaLog.Warn("HighResDelay", $"{threadName} onExit failed: {ex.Message}"); }
                 }
             }
         })

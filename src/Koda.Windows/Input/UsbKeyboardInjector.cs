@@ -53,64 +53,48 @@ public sealed class UsbKeyboardInjector : IKeyInjector
 
     public bool SendDown(string shortcut)
     {
-        if (!TryEncodeUsbShortcut(shortcut, out byte modifiers, out byte key))
-        {
-            return SendFallbackDown(shortcut);
-        }
+        bool canUsb = TryEncodeUsbShortcut(shortcut, out byte modifiers, out byte key);
 
         lock (_sync)
         {
             if (_disposed) return false;
-            try
-            {
-                EnsureKeyboardLocked();
-                _usbAvailable = true;
-                _usbHeld = true;
-                HMKey[] keys = key == 0 ? [] : [(HMKey)key];
-                _keyboard!.SubmitKeyboard((HMKeyModifiers)modifiers, keys);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                KodaLog.Warn("UsbKeyboard", $"USB/IP SendDown failed, using SendInput fallback: {ex.Message}");
-                ResetControllerLocked();
-                _usbAvailable = false;
-            }
-        }
+            ReleaseFallbackLocked();
 
-        return SendFallbackDown(shortcut);
-    }
-
-    public bool Release()
-    {
-        string? fallbackToRelease = null;
-        lock (_sync)
-        {
-            if (_fallbackHeldShortcut != null)
-            {
-                fallbackToRelease = _fallbackHeldShortcut;
-                _fallbackHeldShortcut = null;
-            }
-
-            if (_usbHeld && _keyboard != null)
+            if (canUsb)
             {
                 try
                 {
-                    _keyboard.SubmitKeyboard(HMKeyModifiers.None, []);
-                    _usbHeld = false;
+                    EnsureKeyboardLocked();
+                    _usbAvailable = true;
+                    HMKey[] keys = key == 0 ? [] : [(HMKey)key];
+                    _keyboard!.SubmitKeyboard((HMKeyModifiers)modifiers, keys);
+                    _usbHeld = true;
+                    return true;
                 }
                 catch (Exception ex)
                 {
-                    KodaLog.Warn("UsbKeyboard", $"USB/IP Release failed: {ex.Message}");
+                    KodaLog.Warn("UsbKeyboard", $"USB/IP SendDown failed, using SendInput fallback: {ex.Message}");
                     ResetControllerLocked();
                     _usbAvailable = false;
                 }
             }
-        }
 
-        if (fallbackToRelease != null)
+            ReleaseUsbLocked();
+            if (Win32InputSender.SendShortcutDown(shortcut))
+            {
+                _fallbackHeldShortcut = shortcut;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    public bool Release()
+    {
+        lock (_sync)
         {
-            Win32InputSender.SendShortcutUp(fallbackToRelease);
+            ReleaseFallbackLocked();
+            ReleaseUsbLocked();
         }
         return true;
     }
@@ -122,14 +106,32 @@ public sealed class UsbKeyboardInjector : IKeyInjector
         return Release();
     }
 
-    private bool SendFallbackDown(string shortcut)
+    private void ReleaseFallbackLocked()
     {
-        lock (_sync)
+        if (_fallbackHeldShortcut != null)
         {
-            if (_disposed) return false;
-            _fallbackHeldShortcut = shortcut;
+            string toRelease = _fallbackHeldShortcut;
+            _fallbackHeldShortcut = null;
+            Win32InputSender.SendShortcutUp(toRelease);
         }
-        return Win32InputSender.SendShortcutDown(shortcut);
+    }
+
+    private void ReleaseUsbLocked()
+    {
+        if (_usbHeld && _keyboard != null)
+        {
+            try
+            {
+                _keyboard.SubmitKeyboard(HMKeyModifiers.None, []);
+                _usbHeld = false;
+            }
+            catch (Exception ex)
+            {
+                KodaLog.Warn("UsbKeyboard", $"USB/IP Release failed: {ex.Message}");
+                ResetControllerLocked();
+                _usbAvailable = false;
+            }
+        }
     }
 
     private void EnsureKeyboardLocked()
@@ -232,6 +234,7 @@ public sealed class UsbKeyboardInjector : IKeyInjector
         lock (_sync)
         {
             _disposed = true;
+            ReleaseFallbackLocked();
             ResetControllerLocked();
         }
     }

@@ -36,9 +36,9 @@ public sealed class WasapiDictationMonitor : IDictationStateMonitor
             {
                 using (device)
                 {
-                    bool isCable = IsVbCableCaptureDevice(device.FriendlyName);
                     try
                     {
+                        bool isCable = IsVbCableCaptureDevice(device.FriendlyName);
                         var sessions = device.AudioSessionManager.Sessions;
                         for (int i = 0; i < sessions.Count; i++)
                         {

@@ -22,7 +22,9 @@ public sealed class BleConnectionWatcher : IDisposable
     private readonly List<Radio> _monitoredRadios = [];
     private DeviceWatcher? _watcher;
     private bool _radioMonitorStarted;
-    private bool _disposed;
+    private bool _radioMonitorInFlight;
+    private bool _restartScheduled;
+    private volatile bool _disposed;
 
     public event Action<ulong, string>? DeviceOsConnected;
     public event Action<ulong>? DeviceOsDisconnected;
@@ -34,37 +36,37 @@ public sealed class BleConnectionWatcher : IDisposable
         {
             if (_disposed) return;
 
-            if (_watcher != null &&
-                _watcher.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted or DeviceWatcherStatus.Created)
+            bool watcherActive = _watcher != null &&
+                _watcher.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted or DeviceWatcherStatus.Created;
+
+            if (!watcherActive)
             {
-                return;
+                StopWatcherLocked();
+
+                try
+                {
+                    var watcher = DeviceInformation.CreateWatcher(
+                        BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
+                        new[] { AepIsConnectedKey, AepDeviceAddressKey },
+                        DeviceInformationKind.AssociationEndpoint);
+
+                    watcher.Added += OnDeviceAdded;
+                    watcher.Updated += OnDeviceUpdated;
+                    watcher.Removed += OnDeviceRemoved;
+                    watcher.Stopped += OnWatcherStopped;
+                    watcher.Start();
+                    _watcher = watcher;
+                    KodaLog.Info("BLE", "Started WinRT AEP connection watcher for paired BLE remotes");
+                }
+                catch (Exception ex)
+                {
+                    KodaLog.Warn("BLE", $"Failed to start WinRT AEP connection watcher: {ex.Message}");
+                }
             }
 
-            StopWatcherLocked();
-
-            try
+            if ((!_radioMonitorStarted || _monitoredRadios.Count == 0) && !_radioMonitorInFlight)
             {
-                var watcher = DeviceInformation.CreateWatcher(
-                    BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
-                    new[] { AepIsConnectedKey, AepDeviceAddressKey },
-                    DeviceInformationKind.AssociationEndpoint);
-
-                watcher.Added += OnDeviceAdded;
-                watcher.Updated += OnDeviceUpdated;
-                watcher.Removed += OnDeviceRemoved;
-                watcher.Stopped += OnWatcherStopped;
-                watcher.Start();
-                _watcher = watcher;
-                KodaLog.Info("BLE", "Started WinRT AEP connection watcher for paired BLE remotes");
-            }
-            catch (Exception ex)
-            {
-                KodaLog.Warn("BLE", $"Failed to start WinRT AEP connection watcher: {ex.Message}");
-            }
-
-            if (!_radioMonitorStarted)
-            {
-                _radioMonitorStarted = true;
+                _radioMonitorInFlight = true;
                 _ = StartRadioMonitorAsync();
             }
         }
@@ -131,9 +133,14 @@ public sealed class BleConnectionWatcher : IDisposable
         return ulong.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out address) && address != 0;
     }
 
+    private bool IsCurrentWatcher(DeviceWatcher sender)
+    {
+        lock (_lock) return !_disposed && ReferenceEquals(_watcher, sender);
+    }
+
     private void OnDeviceAdded(DeviceWatcher sender, DeviceInformation args)
     {
-        if (_disposed) return;
+        if (!IsCurrentWatcher(sender)) return;
         if (!TryParseBluetoothAddress(args.Id, args.Properties, out ulong address)) return;
 
         _idToAddress[args.Id] = address;
@@ -146,7 +153,7 @@ public sealed class BleConnectionWatcher : IDisposable
 
     private void OnDeviceUpdated(DeviceWatcher sender, DeviceInformationUpdate args)
     {
-        if (_disposed) return;
+        if (!IsCurrentWatcher(sender)) return;
         if (!TryParseIsConnected(args.Properties, out bool isConnected)) return;
 
         if (!_idToAddress.TryGetValue(args.Id, out ulong address))
@@ -168,12 +175,43 @@ public sealed class BleConnectionWatcher : IDisposable
 
     private void OnDeviceRemoved(DeviceWatcher sender, DeviceInformationUpdate args)
     {
+        if (!IsCurrentWatcher(sender)) return;
         _idToAddress.TryRemove(args.Id, out _);
     }
 
     private void OnWatcherStopped(DeviceWatcher sender, object args)
     {
+        bool shouldRestart = false;
+        lock (_lock)
+        {
+            if (_disposed || !ReferenceEquals(_watcher, sender)) return;
+            if (!_restartScheduled)
+            {
+                _restartScheduled = true;
+                shouldRestart = true;
+            }
+        }
+
         KodaLog.Info("BLE", $"WinRT AEP connection watcher stopped (Status={sender.Status})");
+        if (shouldRestart)
+        {
+            _ = RestartWatcherAfterDelayAsync();
+        }
+    }
+
+    private async Task RestartWatcherAfterDelayAsync()
+    {
+        try
+        {
+            await Task.Delay(1500).ConfigureAwait(false);
+            if (_disposed) return;
+            EnsureStarted();
+        }
+        catch { }
+        finally
+        {
+            lock (_lock) _restartScheduled = false;
+        }
     }
 
     private async Task StartRadioMonitorAsync()
@@ -181,21 +219,39 @@ public sealed class BleConnectionWatcher : IDisposable
         try
         {
             var radios = await Radio.GetRadiosAsync().AsTask().ConfigureAwait(false);
-            foreach (var radio in radios)
+            lock (_lock)
             {
-                if (radio.Kind != RadioKind.Bluetooth) continue;
-
-                lock (_lock)
+                if (_disposed) return;
+                foreach (var radio in radios)
                 {
-                    if (_disposed) return;
+                    if (radio.Kind != RadioKind.Bluetooth) continue;
+                    bool exists = false;
+                    for (int i = 0; i < _monitoredRadios.Count; i++)
+                    {
+                        if (string.Equals(_monitoredRadios[i].Name, radio.Name, StringComparison.OrdinalIgnoreCase) &&
+                            ReferenceEquals(_monitoredRadios[i], radio))
+                        {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (exists) continue;
                     radio.StateChanged += OnRadioStateChanged;
                     _monitoredRadios.Add(radio);
+                }
+                if (_monitoredRadios.Count > 0)
+                {
+                    _radioMonitorStarted = true;
                 }
             }
         }
         catch (Exception ex)
         {
             KodaLog.Info("BLE", $"Bluetooth radio monitor unavailable: {ex.Message}");
+        }
+        finally
+        {
+            lock (_lock) _radioMonitorInFlight = false;
         }
     }
 

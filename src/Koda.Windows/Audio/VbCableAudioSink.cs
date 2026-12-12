@@ -77,9 +77,11 @@ public sealed class VbCableAudioSink : IAudioSink
     private readonly object _lock = new();
     private readonly object _notifyLock = new();
     private WasapiOut? _wasapiOut;
+    private EventHandler<StoppedEventArgs>? _playbackStoppedHandler;
     private MMDevice? _ownedDevice;
     private BufferedWaveProvider? _buffer;
     private PreRollWaveProvider? _preRoll;
+    private bool _preparedBufferClaimed;
     private byte[] _scratch = new byte[4096];
     private volatile string? _cachedInputId;
     private volatile string? _activeDeviceId;
@@ -162,6 +164,7 @@ public sealed class VbCableAudioSink : IAudioSink
     public bool Prepare()
     {
         WasapiOut? oldOut = null;
+        EventHandler<StoppedEventArgs>? oldHandler = null;
         MMDevice? oldDev = null;
         Timer? oldTimer = null;
 
@@ -179,10 +182,10 @@ public sealed class VbCableAudioSink : IAudioSink
 
             if (_wasapiOut != null || _ownedDevice != null || _volumeGuardTimer != null)
             {
-                DetachStreamLocked(preserveBuffer: false, out oldOut, out oldDev, out oldTimer);
+                DetachStreamLocked(preserveBuffer: false, out oldOut, out oldHandler, out oldDev, out oldTimer);
             }
 
-            if (_buffer == null || _preRoll == null)
+            if (_buffer == null || _preRoll == null || _preparedBufferClaimed)
             {
                 _buffer = new BufferedWaveProvider(_format)
                 {
@@ -190,6 +193,7 @@ public sealed class VbCableAudioSink : IAudioSink
                     DiscardOnBufferOverflow = true
                 };
                 _preRoll = new PreRollWaveProvider(_buffer, PreRollBytes);
+                _preparedBufferClaimed = false;
             }
             else
             {
@@ -197,7 +201,7 @@ public sealed class VbCableAudioSink : IAudioSink
             }
         }
 
-        DisposeStreamResources(oldOut, oldDev, oldTimer, waitForTeardown: false);
+        DisposeStreamResources(oldOut, oldHandler, oldDev, oldTimer, waitForTeardown: false);
         return true;
     }
 
@@ -206,9 +210,17 @@ public sealed class VbCableAudioSink : IAudioSink
         return StartInternal(resetRecovery: true, preservePreparedBuffer);
     }
 
+    private static T RunOnMta<T>(Func<T> action)
+    {
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+            return action();
+        return Task.Run(action).GetAwaiter().GetResult();
+    }
+
     private bool StartInternal(bool resetRecovery, bool preservePreparedBuffer)
     {
         WasapiOut? oldOut = null;
+        EventHandler<StoppedEventArgs>? oldHandler = null;
         MMDevice? oldDev = null;
         Timer? oldTimer = null;
         BufferedWaveProvider? preparedBuf = null;
@@ -239,39 +251,47 @@ public sealed class VbCableAudioSink : IAudioSink
             }
             else
             {
-                bool reusePrepared = preservePreparedBuffer && _wasapiOut == null && _buffer != null && _preRoll != null;
+                bool reusePrepared = preservePreparedBuffer && _wasapiOut == null && _buffer != null && _preRoll != null && !_preparedBufferClaimed;
                 if (reusePrepared)
                 {
                     preparedBuf = _buffer;
                     preparedPre = _preRoll;
+                    _preparedBufferClaimed = true;
                 }
-                DetachStreamLocked(preserveBuffer: reusePrepared, out oldOut, out oldDev, out oldTimer);
+                DetachStreamLocked(preserveBuffer: reusePrepared, out oldOut, out oldHandler, out oldDev, out oldTimer);
                 myGen = _streamGen;
             }
         }
 
         if (alreadyPlaying)
         {
-            EnsureCableEndpointsAndSessionHealthy(existingDeviceId);
+            RunOnMta(() => { EnsureCableEndpointsAndSessionHealthy(existingDeviceId); return true; });
             return true;
         }
 
-        DisposeStreamResources(oldOut, oldDev, oldTimer);
+        DisposeStreamResources(oldOut, oldHandler, oldDev, oldTimer);
 
-        var device = ResolveCableInput();
-        if (device == null)
-        {
-            KodaLog.Warn("AudioSink", "CABLE Input render endpoint not found");
-            ClearPreparedBuffersIfCurrent(myGen);
-            return false;
-        }
+        return RunOnMta(() => CreateAndStartStreamOnMta(preparedBuf, preparedPre, myGen));
+    }
 
-        string deviceId = device.ID;
-        EnsureCableEndpointsFullVolume(device);
-
+    private bool CreateAndStartStreamOnMta(BufferedWaveProvider? preparedBuf, PreRollWaveProvider? preparedPre, int myGen)
+    {
+        MMDevice? device = null;
         WasapiOut? wasapiOut = null;
+        EventHandler<StoppedEventArgs>? stoppedHandler = null;
         try
         {
+            device = ResolveCableInput();
+            if (device == null)
+            {
+                KodaLog.Warn("AudioSink", "CABLE Input render endpoint not found");
+                ClearPreparedBuffersIfCurrent(myGen);
+                return false;
+            }
+
+            string deviceId = device.ID;
+            EnsureCableEndpointsFullVolume(device);
+
             var buf = preparedBuf ?? new BufferedWaveProvider(_format)
             {
                 BufferDuration = TimeSpan.FromMilliseconds(500),
@@ -279,7 +299,7 @@ public sealed class VbCableAudioSink : IAudioSink
             };
             var pre = preparedPre ?? new PreRollWaveProvider(buf, PreRollBytes);
 
-            // Prevent NAudio WasapiOut from capturing a WPF UI SynchronizationContext.
+            // Prevent NAudio WasapiOut from capturing a SynchronizationContext.
             var prevCtx = SynchronizationContext.Current;
             SynchronizationContext.SetSynchronizationContext(null);
             try
@@ -291,20 +311,24 @@ public sealed class VbCableAudioSink : IAudioSink
                 SynchronizationContext.SetSynchronizationContext(prevCtx);
             }
 
-            wasapiOut.PlaybackStopped += OnPlaybackStopped;
+            stoppedHandler = (s, e) => OnPlaybackStopped(s, e, myGen);
+            wasapiOut.PlaybackStopped += stoppedHandler;
             wasapiOut.Init(pre);
             wasapiOut.Play();
 
             bool committed = false;
             lock (_lock)
             {
-                if (!_disposed && !_stopRequested && _streamGen == myGen)
+                if (!_disposed && !_stopRequested && _streamGen == myGen &&
+                    wasapiOut.PlaybackState == PlaybackState.Playing)
                 {
                     _wasapiOut = wasapiOut;
+                    _playbackStoppedHandler = stoppedHandler;
                     _ownedDevice = device;
                     _activeDeviceId = deviceId;
                     _buffer = buf;
                     _preRoll = pre;
+                    _preparedBufferClaimed = false;
                     StartVolumeGuardLocked(myGen);
                     committed = true;
                 }
@@ -312,7 +336,8 @@ public sealed class VbCableAudioSink : IAudioSink
 
             if (!committed)
             {
-                DisposeStreamResources(wasapiOut, device, null);
+                DisposeStreamResources(wasapiOut, stoppedHandler, device, null);
+                ClearPreparedBuffersIfCurrent(myGen);
                 return false;
             }
 
@@ -323,7 +348,7 @@ public sealed class VbCableAudioSink : IAudioSink
         {
             KodaLog.Error("AudioSink", "Failed to start WASAPI playback on CABLE Input", ex);
             InvalidateDeviceCache();
-            DisposeStreamResources(wasapiOut, device, null);
+            DisposeStreamResources(wasapiOut, stoppedHandler, device, null);
             ClearPreparedBuffersIfCurrent(myGen);
             return false;
         }
@@ -400,16 +425,17 @@ public sealed class VbCableAudioSink : IAudioSink
     public void Stop()
     {
         WasapiOut? wasapiOut;
+        EventHandler<StoppedEventArgs>? stoppedHandler;
         MMDevice? ownedDevice;
         Timer? volumeGuardTimer;
 
         lock (_lock)
         {
             _stopRequested = true;
-            DetachStreamLocked(preserveBuffer: false, out wasapiOut, out ownedDevice, out volumeGuardTimer);
+            DetachStreamLocked(preserveBuffer: false, out wasapiOut, out stoppedHandler, out ownedDevice, out volumeGuardTimer);
         }
 
-        DisposeStreamResources(wasapiOut, ownedDevice, volumeGuardTimer);
+        DisposeStreamResources(wasapiOut, stoppedHandler, ownedDevice, volumeGuardTimer);
     }
 
     public AudioHealthState ProbeHealth(out string detail)
@@ -447,10 +473,16 @@ public sealed class VbCableAudioSink : IAudioSink
         }
     }
 
-    private void OnPlaybackStopped(object? sender, StoppedEventArgs e)
+    private void OnPlaybackStopped(object? sender, StoppedEventArgs e, int expectedGen)
     {
         if (_disposed || _stopRequested) return;
         if (e.Exception == null) return;
+
+        lock (_lock)
+        {
+            if (_disposed || _stopRequested || _streamGen != expectedGen || !ReferenceEquals(_wasapiOut, sender))
+                return;
+        }
 
         KodaLog.Warn("AudioSink", $"WASAPI playback interrupted: {e.Exception.Message}");
         _ = Task.Run(() =>
@@ -458,20 +490,23 @@ public sealed class VbCableAudioSink : IAudioSink
             int attempt;
             lock (_lock)
             {
-                if (_disposed || _stopRequested) return;
+                if (_disposed || _stopRequested || _streamGen != expectedGen || !ReferenceEquals(_wasapiOut, sender))
+                    return;
                 attempt = ++_recoveryAttempts;
             }
 
             if (attempt > MaxRecoveryAttempts)
             {
-                PlaybackRecoveryFailed?.Invoke(e.Exception.Message);
+                if (!_disposed && !_stopRequested)
+                    PlaybackRecoveryFailed?.Invoke(e.Exception.Message);
                 return;
             }
 
             InvalidateDeviceCache();
             if (!StartInternal(resetRecovery: false, preservePreparedBuffer: false))
             {
-                PlaybackRecoveryFailed?.Invoke(e.Exception.Message);
+                if (!_disposed && !_stopRequested)
+                    PlaybackRecoveryFailed?.Invoke(e.Exception.Message);
             }
         });
     }
@@ -499,9 +534,14 @@ public sealed class VbCableAudioSink : IAudioSink
 
             using var en = new MMDeviceEnumerator();
             using var dev = en.GetDevice(deviceId);
-            if (dev.State != DeviceState.Active) return;
-            EnsureEndpointFullVolume(dev);
-            EnsureProcessSessionUnmuted(dev);
+            if (dev.State == DeviceState.Active)
+            {
+                EnsureEndpointFullVolume(dev);
+                EnsureProcessSessionUnmuted(dev);
+            }
+
+            using var capture = FindEndpoint(en, DataFlow.Capture, "CABLE Output");
+            EnsureEndpointFullVolume(capture);
         }
         catch { }
         finally
@@ -518,6 +558,7 @@ public sealed class VbCableAudioSink : IAudioSink
             _buffer?.ClearBuffer();
             _buffer = null;
             _preRoll = null;
+            _preparedBufferClaimed = false;
         }
     }
 
@@ -527,13 +568,18 @@ public sealed class VbCableAudioSink : IAudioSink
         string? cachedId = _cachedInputId;
         if (!string.IsNullOrEmpty(cachedId))
         {
+            MMDevice? cached = null;
             try
             {
-                var cached = en.GetDevice(cachedId);
+                cached = en.GetDevice(cachedId);
                 if (cached.State == DeviceState.Active) return cached;
                 cached.Dispose();
+                cached = null;
             }
-            catch { }
+            catch
+            {
+                try { cached?.Dispose(); } catch { }
+            }
             _cachedInputId = null;
         }
 
@@ -550,13 +596,21 @@ public sealed class VbCableAudioSink : IAudioSink
             MMDevice? render = null;
             if (!string.IsNullOrEmpty(renderDeviceId))
             {
+                MMDevice? dev = null;
                 try
                 {
-                    var dev = en.GetDevice(renderDeviceId);
-                    if (dev.State == DeviceState.Active) render = dev;
-                    else dev.Dispose();
+                    dev = en.GetDevice(renderDeviceId);
+                    if (dev.State == DeviceState.Active)
+                    {
+                        render = dev;
+                        dev = null;
+                    }
                 }
                 catch { }
+                finally
+                {
+                    try { dev?.Dispose(); } catch { }
+                }
             }
             render ??= FindEndpoint(en, DataFlow.Render, "CABLE Input");
             using (render)
@@ -683,6 +737,7 @@ public sealed class VbCableAudioSink : IAudioSink
     private void DetachStreamLocked(
         bool preserveBuffer,
         out WasapiOut? wasapiOut,
+        out EventHandler<StoppedEventArgs>? stoppedHandler,
         out MMDevice? ownedDevice,
         out Timer? volumeGuardTimer)
     {
@@ -693,6 +748,9 @@ public sealed class VbCableAudioSink : IAudioSink
         wasapiOut = _wasapiOut;
         _wasapiOut = null;
 
+        stoppedHandler = _playbackStoppedHandler;
+        _playbackStoppedHandler = null;
+
         ownedDevice = _ownedDevice;
         _ownedDevice = null;
         _activeDeviceId = null;
@@ -702,18 +760,24 @@ public sealed class VbCableAudioSink : IAudioSink
             _buffer?.ClearBuffer();
             _buffer = null;
             _preRoll = null;
+            _preparedBufferClaimed = false;
         }
     }
 
-    private void DisposeStreamResources(WasapiOut? wasapiOut, MMDevice? ownedDevice, Timer? volumeGuardTimer, bool waitForTeardown = true)
+    private void DisposeStreamResources(
+        WasapiOut? wasapiOut,
+        EventHandler<StoppedEventArgs>? stoppedHandler,
+        MMDevice? ownedDevice,
+        Timer? volumeGuardTimer,
+        bool waitForTeardown = true)
     {
         try { volumeGuardTimer?.Dispose(); } catch { }
 
         if (wasapiOut == null && ownedDevice == null) return;
 
-        if (wasapiOut != null)
+        if (wasapiOut != null && stoppedHandler != null)
         {
-            try { wasapiOut.PlaybackStopped -= OnPlaybackStopped; } catch { }
+            try { wasapiOut.PlaybackStopped -= stoppedHandler; } catch { }
         }
 
         var cleanup = Task.Run(() =>
@@ -744,6 +808,7 @@ public sealed class VbCableAudioSink : IAudioSink
     public void Dispose()
     {
         WasapiOut? wasapiOut;
+        EventHandler<StoppedEventArgs>? stoppedHandler;
         MMDevice? ownedDevice;
         Timer? volumeGuardTimer;
 
@@ -752,10 +817,10 @@ public sealed class VbCableAudioSink : IAudioSink
             if (_disposed) return;
             _disposed = true;
             _stopRequested = true;
-            DetachStreamLocked(preserveBuffer: false, out wasapiOut, out ownedDevice, out volumeGuardTimer);
+            DetachStreamLocked(preserveBuffer: false, out wasapiOut, out stoppedHandler, out ownedDevice, out volumeGuardTimer);
         }
 
-        DisposeStreamResources(wasapiOut, ownedDevice, volumeGuardTimer);
+        DisposeStreamResources(wasapiOut, stoppedHandler, ownedDevice, volumeGuardTimer);
 
         MMDeviceEnumerator? notifyEnum;
         EndpointClient? notifyClient;

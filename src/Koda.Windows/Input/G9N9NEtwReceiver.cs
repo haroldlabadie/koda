@@ -32,20 +32,46 @@ public sealed class G9N9NEtwReceiver : IDisposable
     public event Action<ulong>? RedactedPacketDetected;
     public event Action<string>? UnexpectedStop;
 
+    private const ulong InvalidTraceHandle = 0xFFFFFFFFFFFFFFFF;
+    private const uint ErrorWmiInstanceNotFound = 4201;
+
     private readonly object _lifecycleLock = new();
     private readonly object _stateLock = new();
 
     private string? _sessionName;
     private Guid _sessionGuid;
     private ulong _sessionHandle;
-    private ulong _traceHandle = 0xFFFFFFFFFFFFFFFF;
+    private ulong _traceHandle = InvalidTraceHandle;
     private Thread? _traceThread;
-    private CancellationTokenSource? _flushCts;
+    private FlushStopHandle? _flushStop;
     private EventRecordCallback? _callbackHolder;
     private IntPtr _logfileBuffer;
     private IntPtr _propertiesBuffer;
+    private long _runGen;
     private volatile bool _isRunning;
     private volatile bool _sawEvent402;
+
+    private sealed class FlushStopHandle
+    {
+        private readonly CancellationTokenSource _cts = new();
+        private int _refs = 2; // 1 for lifecycle owner, 1 for flush loop
+
+        public CancellationToken Token => _cts.Token;
+
+        public void CancelAndRelease()
+        {
+            try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+            Release();
+        }
+
+        public void Release()
+        {
+            if (Interlocked.Decrement(ref _refs) == 0)
+            {
+                _cts.Dispose();
+            }
+        }
+    }
 
     // Single tracked G9N9N source state
     private ulong _address;
@@ -75,9 +101,16 @@ public sealed class G9N9NEtwReceiver : IDisposable
 
     public bool Start(ulong address, Guid marker, EtwFilterHints hints)
     {
+        if (!Environment.Is64BitProcess)
+        {
+            KodaLog.Warn("ETW", "BthPort ETW receiver requires a 64-bit process");
+            return false;
+        }
+
+        ConfigureTarget(address, marker, hints);
+
         lock (_lifecycleLock)
         {
-            ConfigureTarget(address, marker, hints);
             if (_isRunning) return true;
 
             BthPortRegistry.EnsureConfigured();
@@ -85,8 +118,7 @@ public sealed class G9N9NEtwReceiver : IDisposable
             using var proc = Process.GetCurrentProcess();
             _sessionName = SessionNamePrefix + proc.SessionId;
             int propSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>() + 1024;
-            _propertiesBuffer = Marshal.AllocHGlobal(propSize);
-            Marshal.Copy(new byte[propSize], 0, _propertiesBuffer, propSize);
+            _propertiesBuffer = AllocZeroedBuffer(propSize);
 
             var prop = new EVENT_TRACE_PROPERTIES
             {
@@ -114,6 +146,7 @@ public sealed class G9N9NEtwReceiver : IDisposable
             if (err == 183) // ERROR_ALREADY_EXISTS
             {
                 ControlTraceW(0, _sessionName, _propertiesBuffer, 1);
+                Marshal.Copy(new byte[propSize], 0, _propertiesBuffer, propSize);
                 Marshal.StructureToPtr(prop, _propertiesBuffer, false);
                 Marshal.Copy(nameChars, 0, nameDest, nameChars.Length);
                 err = StartTraceW(out _sessionHandle, _sessionName, _propertiesBuffer);
@@ -123,7 +156,7 @@ public sealed class G9N9NEtwReceiver : IDisposable
             {
                 KodaLog.Warn("ETW", $"StartTraceW failed: Win32Error={err}");
                 _sessionHandle = 0;
-                FreeBuffers();
+                FreeBuffersLocked();
                 return false;
             }
 
@@ -132,7 +165,7 @@ public sealed class G9N9NEtwReceiver : IDisposable
             if (err != 0)
             {
                 KodaLog.Warn("ETW", $"EnableTraceEx2 failed: Win32Error={err}");
-                Stop();
+                CleanupFailedStartLocked();
                 return false;
             }
 
@@ -148,20 +181,33 @@ public sealed class G9N9NEtwReceiver : IDisposable
             Marshal.StructureToPtr(logfile, _logfileBuffer, false);
 
             _traceHandle = OpenTraceW(_logfileBuffer);
-            if (_traceHandle == 0xFFFFFFFFFFFFFFFF)
+            if (_traceHandle == InvalidTraceHandle)
             {
                 KodaLog.Warn("ETW", $"OpenTraceW failed: Win32Error={Marshal.GetLastWin32Error()}");
-                Stop();
+                CleanupFailedStartLocked();
                 return false;
             }
 
             _sessionGuid = prop.Wnode.Guid;
+            long runGen = ++_runGen;
             _isRunning = true;
-            _traceThread = new Thread(RunTraceLoop) { Name = "Koda-ETW-Trace", IsBackground = true };
+
+            // Transfer unmanaged buffer & callback ownership to RunTraceLoop so ProcessTrace
+            // never runs over freed memory even if Stop() cannot join the thread.
+            ulong traceHandle = _traceHandle;
+            IntPtr ownedLogfile = _logfileBuffer; _logfileBuffer = IntPtr.Zero;
+            IntPtr ownedProps = _propertiesBuffer; _propertiesBuffer = IntPtr.Zero;
+            EventRecordCallback ownedCb = _callbackHolder; _callbackHolder = null;
+
+            _traceThread = new Thread(() => RunTraceLoop(traceHandle, runGen, ownedLogfile, ownedProps, ownedCb))
+            {
+                Name = "Koda-ETW-Trace",
+                IsBackground = true
+            };
             _traceThread.Start();
 
-            _flushCts = new CancellationTokenSource();
-            StartFlushLoop(_sessionHandle, _sessionName, _sessionGuid, _flushCts.Token);
+            _flushStop = new FlushStopHandle();
+            StartFlushLoop(_sessionHandle, _sessionName, _sessionGuid, runGen, _flushStop);
 
             KodaLog.Info("ETW", $"BthPort ETW receiver started ({_sessionName}, flush=4ms)");
             return true;
@@ -175,14 +221,28 @@ public sealed class G9N9NEtwReceiver : IDisposable
         marker.TryWriteBytes(uuidSpan, bigEndian: true, out _);
         uuidSpan.Reverse();
 
+        ulong prevAddr = 0;
+        G9N9NButton prevHeld = G9N9NButton.None;
+
         lock (_stateLock)
         {
+            if (_held != G9N9NButton.None && _address != 0)
+            {
+                prevAddr = _address;
+                prevHeld = _held;
+            }
             _address = address;
             _probeRequest = req;
             _hidStart = hints.HidHandleStart;
             _hidEnd = hints.HidHandleEnd;
             _excluded = hints.ExcludedAttributes is { Length: > 0 } arr ? [.. arr] : [];
+            _probeRound = 0;
             ResetConnectionStateLocked();
+        }
+
+        if (prevHeld != G9N9NButton.None)
+        {
+            ButtonEvent?.Invoke(prevAddr, prevHeld, false);
         }
     }
 
@@ -203,6 +263,7 @@ public sealed class G9N9NEtwReceiver : IDisposable
     public void EndProbe(ulong round)
     {
         FlushNow();
+        string? fallbackLog = null;
         lock (_stateLock)
         {
             if (_probeRound != round) return;
@@ -214,9 +275,10 @@ public sealed class G9N9NEtwReceiver : IDisposable
             if (!_boundHandle.HasValue && !_pendingHandle.HasValue && _candidateProbeHandle is ushort cand && !_candidateConflict)
             {
                 _fallbackHandle = cand;
-                KodaLog.Info("ETW", $"Armed fallback ACL handle 0x{cand:X4} for 0x{_address:X12}");
+                fallbackLog = $"Armed fallback ACL handle 0x{cand:X4} for 0x{_address:X12}";
             }
         }
+        if (fallbackLog != null) KodaLog.Info("ETW", fallbackLog);
     }
 
     private void ResetConnectionStateLocked()
@@ -227,35 +289,75 @@ public sealed class G9N9NEtwReceiver : IDisposable
         _candidateProbeHandle = null;
         _candidateConflict = false;
         _fallbackHandle = null;
+        _probeActive = false;
+        _sawOutgoingProbeInRound = false;
+        _sawOutgoingProbeEver = false;
+        _completedProbeWithoutOutgoing = false;
+        _probeEndedTick = 0;
         _held = G9N9NButton.None;
         _sawRedaction = false;
         _pendingSingleTap = null;
     }
 
-    private static void StartFlushLoop(ulong sessionHandle, string sessionName, Guid sessionGuid, CancellationToken ct)
+    private void StartFlushLoop(ulong sessionHandle, string sessionName, Guid sessionGuid, long runGen, FlushStopHandle flushStop)
     {
         int structSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
-        int bufSize = structSize + (sessionName.Length + 1) * sizeof(char);
+        int bufSize = structSize + (sessionName.Length + 1) * sizeof(char) + 64;
+        byte[] zeroTemplate = new byte[bufSize];
         var props = new EVENT_TRACE_PROPERTIES
         {
             Wnode = new WNODE_HEADER { BufferSize = (uint)bufSize, Guid = sessionGuid },
             LoggerNameOffset = (uint)structSize
         };
-        IntPtr buffer = Marshal.AllocHGlobal(bufSize);
+        IntPtr buffer = AllocZeroedBuffer(bufSize);
+        int consecutiveErrors = 0;
+        CancellationToken ct = flushStop.Token;
+
+        bool RunFlushTick(IntPtr targetBuf)
+        {
+            Marshal.Copy(zeroTemplate, 0, targetBuf, bufSize);
+            Marshal.StructureToPtr(props, targetBuf, false);
+            uint res = ControlTraceW(sessionHandle, null, targetBuf, 3);
+            if (res == 0)
+            {
+                consecutiveErrors = 0;
+                return true;
+            }
+            if (ct.IsCancellationRequested) return false;
+
+            consecutiveErrors++;
+            if (res == ErrorWmiInstanceNotFound)
+            {
+                KodaLog.Warn("ETW", $"ETW flush stopped: session disappeared (Win32Error={res})");
+                NotifyUnexpectedStop(runGen, $"FlushWin32Error={res}");
+                return false;
+            }
+
+            if (consecutiveErrors == 1 || consecutiveErrors % 250 == 0)
+            {
+                KodaLog.Warn("ETW", $"ETW flush transient failure #{consecutiveErrors}: Win32Error={res}");
+            }
+
+            if (consecutiveErrors >= 500)
+            {
+                KodaLog.Warn("ETW", $"ETW flush aborted after {consecutiveErrors} consecutive failures (Win32Error={res})");
+                NotifyUnexpectedStop(runGen, $"FlushWin32Error={res}");
+                return false;
+            }
+
+            return true;
+        }
 
         bool started = HighResolutionDelay.TryRunPeriodicLoop(
             FlushInterval,
-            () =>
-            {
-                Marshal.StructureToPtr(props, buffer, false);
-                uint res = ControlTraceW(sessionHandle, null, buffer, 3);
-                if (res == 0) return true;
-                if (!ct.IsCancellationRequested) KodaLog.Warn("ETW", $"ETW flush failed: Win32Error={res}");
-                return false;
-            },
+            () => RunFlushTick(buffer),
             ct,
             threadName: "Koda-ETW-Flush",
-            onExit: () => Marshal.FreeHGlobal(buffer));
+            onExit: () =>
+            {
+                Marshal.FreeHGlobal(buffer);
+                flushStop.Release();
+            });
 
         if (!started)
         {
@@ -263,18 +365,21 @@ public sealed class G9N9NEtwReceiver : IDisposable
             _ = Task.Run(async () =>
             {
                 using var timer = new PeriodicTimer(FlushInterval);
-                IntPtr fb = Marshal.AllocHGlobal(bufSize);
+                IntPtr fb = AllocZeroedBuffer(bufSize);
                 try
                 {
                     while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
                     {
-                        Marshal.StructureToPtr(props, fb, false);
-                        if (ControlTraceW(sessionHandle, null, fb, 3) != 0) break;
+                        if (!RunFlushTick(fb)) break;
                     }
                 }
                 catch (OperationCanceledException) { }
-                finally { Marshal.FreeHGlobal(fb); }
-            }, ct);
+                finally
+                {
+                    Marshal.FreeHGlobal(fb);
+                    flushStop.Release();
+                }
+            });
         }
     }
 
@@ -291,13 +396,13 @@ public sealed class G9N9NEtwReceiver : IDisposable
             guid = _sessionGuid;
         }
         int structSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
-        int bufSize = structSize + (name.Length + 1) * sizeof(char);
+        int bufSize = structSize + (name.Length + 1) * sizeof(char) + 64;
         var props = new EVENT_TRACE_PROPERTIES
         {
             Wnode = new WNODE_HEADER { BufferSize = (uint)bufSize, Guid = guid },
             LoggerNameOffset = (uint)structSize
         };
-        IntPtr buf = Marshal.AllocHGlobal(bufSize);
+        IntPtr buf = AllocZeroedBuffer(bufSize);
         try
         {
             Marshal.StructureToPtr(props, buf, false);
@@ -307,20 +412,74 @@ public sealed class G9N9NEtwReceiver : IDisposable
         finally { Marshal.FreeHGlobal(buf); }
     }
 
-    private void RunTraceLoop()
+    private void RunTraceLoop(ulong handle, long runGen, IntPtr logfile, IntPtr props, EventRecordCallback cb)
     {
-        ulong handle = _traceHandle;
-        if (handle is 0 or 0xFFFFFFFFFFFFFFFF) return;
-        ulong[] handles = [handle];
-        var cb = _callbackHolder;
-        uint res = ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
-        GC.KeepAlive(cb);
-        if (res != 0 && res != 1223 && _isRunning)
+        uint res = 0;
+        try
         {
-            _isRunning = false;
-            KodaLog.Warn("ETW", $"ProcessTrace exited unexpectedly: Win32Error={res}");
-            UnexpectedStop?.Invoke($"Win32Error={res}");
+            if (handle is not (0 or InvalidTraceHandle))
+            {
+                ulong[] handles = [handle];
+                res = ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
+            }
         }
+        finally
+        {
+            GC.KeepAlive(cb);
+            FreeUnmanaged(logfile, props);
+        }
+
+        string reason = res == 0 ? "SessionStoppedExternally" : $"Win32Error={res}";
+        NotifyUnexpectedStop(runGen, reason);
+    }
+
+    private void NotifyUnexpectedStop(long runGen, string reason)
+    {
+        FlushStopHandle? flushToCancel = null;
+        ulong traceToClose = InvalidTraceHandle;
+        ulong sessionToStop = 0;
+        string? sessionName = null;
+        Guid sessionGuid = default;
+
+        lock (_lifecycleLock)
+        {
+            if (!_isRunning || _runGen != runGen) return;
+
+            _isRunning = false;
+            _runGen++;
+            flushToCancel = _flushStop;
+            _flushStop = null;
+
+            if (_traceHandle is not (0 or InvalidTraceHandle))
+            {
+                traceToClose = _traceHandle;
+                _traceHandle = InvalidTraceHandle;
+            }
+            if (_sessionHandle != 0)
+            {
+                sessionToStop = _sessionHandle;
+                _sessionHandle = 0;
+                sessionName = _sessionName;
+                sessionGuid = _sessionGuid;
+            }
+            if (_traceThread == Thread.CurrentThread)
+            {
+                _traceThread = null;
+            }
+        }
+
+        flushToCancel?.CancelAndRelease();
+        if (traceToClose is not (0 or InvalidTraceHandle))
+        {
+            try { CloseTrace(traceToClose); } catch { }
+        }
+        if (sessionToStop != 0)
+        {
+            StopSession(sessionToStop, sessionName, sessionGuid);
+        }
+
+        KodaLog.Warn("ETW", $"ETW receiver stopped unexpectedly: {reason}");
+        ThreadPool.QueueUserWorkItem(_ => UnexpectedStop?.Invoke(reason));
     }
 
     private void OnEventRecord(IntPtr pRecord)
@@ -372,6 +531,7 @@ public sealed class G9N9NEtwReceiver : IDisposable
             {
                 ushort discHandle = (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(packet[3..]) & 0x0FFF);
                 ulong? discAddr = null;
+                G9N9NButton releasedHeld = G9N9NButton.None;
                 lock (_stateLock)
                 {
                     if (_pendingHandle == discHandle) _pendingHandle = null;
@@ -381,10 +541,15 @@ public sealed class G9N9NEtwReceiver : IDisposable
                     if (_boundHandle == discHandle)
                     {
                         discAddr = _address;
+                        releasedHeld = _held;
                         ResetConnectionStateLocked();
                     }
                 }
-                if (discAddr.HasValue) DeviceDisconnected?.Invoke(discAddr.Value);
+                if (discAddr.HasValue)
+                {
+                    if (releasedHeld != G9N9NButton.None) ButtonEvent?.Invoke(discAddr.Value, releasedHeld, false);
+                    DeviceDisconnected?.Invoke(discAddr.Value);
+                }
             }
             return;
         }
@@ -413,6 +578,8 @@ public sealed class G9N9NEtwReceiver : IDisposable
 
         ulong? boundAddr = null;
         ulong? redactedAddr = null;
+        string? bindLog = null;
+        string? redactionLog = null;
         ulong btnAddr = 0;
         G9N9NButton e1 = G9N9NButton.None, e2 = G9N9NButton.None;
         bool e1Down = false, e2Down = false;
@@ -445,8 +612,13 @@ public sealed class G9N9NEtwReceiver : IDisposable
             // Direct probe response binding
             if (isPending && !incomplete && (att is [0x01, 0x06, _, _, _] or [0x07, ..]))
             {
-                BindLocked(conn, $"ATT 0x{att[0]:X2}");
+                G9N9NButton prevHeld = BindLocked(conn, $"ATT 0x{att[0]:X2}", out bindLog);
                 boundAddr = _address;
+                if (prevHeld != G9N9NButton.None)
+                {
+                    btnAddr = _address;
+                    AppendEdge(prevHeld, false, ref e1, ref e1Down, ref e2, ref e2Down);
+                }
                 goto Dispatch;
             }
 
@@ -463,7 +635,7 @@ public sealed class G9N9NEtwReceiver : IDisposable
                     if (!_sawRedaction)
                     {
                         _sawRedaction = true;
-                        KodaLog.Warn("ETW", $"Windows redacted button report payload (attr=0x{attr:X4}, expected={expectedLen})");
+                        redactionLog = $"Windows redacted button report payload (attr=0x{attr:X4}, expected={expectedLen})";
                     }
                     RecordEdgesLocked(G9N9NButton.None, false, ref btnAddr, ref e1, ref e1Down, ref e2, ref e2Down);
                     redactedAddr = _address;
@@ -476,15 +648,25 @@ public sealed class G9N9NEtwReceiver : IDisposable
 
             if (isPending && isDown)
             {
-                BindLocked(conn, "button notification");
+                G9N9NButton prevHeld = BindLocked(conn, "button notification", out bindLog);
                 boundAddr = _address;
                 isBound = true;
+                if (prevHeld != G9N9NButton.None)
+                {
+                    btnAddr = _address;
+                    AppendEdge(prevHeld, false, ref e1, ref e1Down, ref e2, ref e2Down);
+                }
             }
             else if (isFallback && isDown)
             {
-                BindLocked(conn, "probe fallback + button");
+                G9N9NButton prevHeld = BindLocked(conn, "probe fallback + button", out bindLog);
                 boundAddr = _address;
                 isBound = true;
+                if (prevHeld != G9N9NButton.None)
+                {
+                    btnAddr = _address;
+                    AppendEdge(prevHeld, false, ref e1, ref e1Down, ref e2, ref e2Down);
+                }
             }
             else if (!isBound && !_sawOutgoingProbeEver && _completedProbeWithoutOutgoing && !_probeActive)
             {
@@ -496,7 +678,7 @@ public sealed class G9N9NEtwReceiver : IDisposable
                 }
                 if (!isDown && _pendingSingleTap is { } tap && tap.Conn == conn && tap.Attr == attr)
                 {
-                    BindLocked(conn, "single-remote press+release");
+                    BindLocked(conn, "single-remote press+release", out bindLog);
                     boundAddr = _address;
                     _pendingSingleTap = null;
                     if (attr == DefaultInputHandle && !_lockedAttrHandle.HasValue) _lockedAttrHandle = DefaultInputHandle;
@@ -516,23 +698,28 @@ public sealed class G9N9NEtwReceiver : IDisposable
         }
 
     Dispatch:
+        if (bindLog != null) KodaLog.Info("ETW", bindLog);
+        if (redactionLog != null) KodaLog.Warn("ETW", redactionLog);
         if (boundAddr.HasValue) SourceBound?.Invoke(boundAddr.Value);
         if (e1 != G9N9NButton.None) ButtonEvent?.Invoke(btnAddr, e1, e1Down);
         if (e2 != G9N9NButton.None) ButtonEvent?.Invoke(btnAddr, e2, e2Down);
         if (redactedAddr.HasValue) RedactedPacketDetected?.Invoke(redactedAddr.Value);
     }
 
-    private void BindLocked(ushort conn, string via)
+    private G9N9NButton BindLocked(ushort conn, string via, out string logMessage)
     {
+        G9N9NButton prevHeld = G9N9NButton.None;
         if (_boundHandle != conn)
         {
             _lockedAttrHandle = null;
+            prevHeld = _held;
             _held = G9N9NButton.None;
         }
         _boundHandle = conn;
         _pendingHandle = null;
         _fallbackHandle = null;
-        KodaLog.Info("ETW", $"Bound G9N9N 0x{_address:X12} -> ACL 0x{conn:X4} ({via})");
+        logMessage = $"Bound G9N9N 0x{_address:X12} -> ACL 0x{conn:X4} ({via})";
+        return prevHeld;
     }
 
     private bool IsAllowedAttributeLocked(ushort attr)
@@ -541,6 +728,14 @@ public sealed class G9N9NEtwReceiver : IDisposable
         if (_lockedAttrHandle is ushort locked) return attr == locked;
         if (_hidStart > 0 && _hidEnd >= _hidStart) return attr >= _hidStart && attr <= _hidEnd;
         return attr is DefaultInputHandle or ShortReportHandle;
+    }
+
+    private static void AppendEdge(
+        G9N9NButton btn, bool isDown,
+        ref G9N9NButton e1, ref bool e1Down, ref G9N9NButton e2, ref bool e2Down)
+    {
+        if (e1 == G9N9NButton.None) { e1 = btn; e1Down = isDown; }
+        else { e2 = btn; e2Down = isDown; }
     }
 
     private void RecordEdgesLocked(
@@ -552,12 +747,8 @@ public sealed class G9N9NEtwReceiver : IDisposable
         if (next == prev) return;
         _held = next;
         addr = _address;
-        if (prev != G9N9NButton.None) { e1 = prev; e1Down = false; }
-        if (next != G9N9NButton.None)
-        {
-            if (e1 == G9N9NButton.None) { e1 = next; e1Down = true; }
-            else { e2 = next; e2Down = true; }
-        }
+        if (prev != G9N9NButton.None) AppendEdge(prev, false, ref e1, ref e1Down, ref e2, ref e2Down);
+        if (next != G9N9NButton.None) AppendEdge(next, true, ref e1, ref e1Down, ref e2, ref e2Down);
     }
 
     internal static bool TryExtractAtt(ReadOnlySpan<byte> packet, out ushort conn, out ReadOnlySpan<byte> att, out bool incomplete, out int expectedLen)
@@ -614,45 +805,104 @@ public sealed class G9N9NEtwReceiver : IDisposable
     public void Stop()
     {
         Thread? thread;
-        IntPtr logfile;
-        IntPtr props;
-        EventRecordCallback? cb;
+        FlushStopHandle? flushToCancel;
+        ulong traceToClose = InvalidTraceHandle;
+        ulong sessionToStop = 0;
+        string? sessionName = null;
+        Guid sessionGuid = default;
 
         lock (_lifecycleLock)
         {
             _isRunning = false;
-            try { _flushCts?.Cancel(); } catch { }
-            _flushCts = null;
+            _runGen++;
+            flushToCancel = _flushStop;
+            _flushStop = null;
 
-            if (_traceHandle is not (0 or 0xFFFFFFFFFFFFFFFF))
+            if (_traceHandle is not (0 or InvalidTraceHandle))
             {
-                CloseTrace(_traceHandle);
-                _traceHandle = 0xFFFFFFFFFFFFFFFF;
+                traceToClose = _traceHandle;
+                _traceHandle = InvalidTraceHandle;
             }
             if (_sessionHandle != 0)
             {
-                if (_propertiesBuffer != IntPtr.Zero && !string.IsNullOrEmpty(_sessionName))
-                    ControlTraceW(_sessionHandle, _sessionName, _propertiesBuffer, 1);
+                sessionToStop = _sessionHandle;
                 _sessionHandle = 0;
+                sessionName = _sessionName;
+                sessionGuid = _sessionGuid;
             }
 
-            thread = _traceThread; _traceThread = null;
-            logfile = _logfileBuffer; _logfileBuffer = IntPtr.Zero;
-            props = _propertiesBuffer; _propertiesBuffer = IntPtr.Zero;
-            cb = _callbackHolder; _callbackHolder = null;
+            thread = _traceThread;
+            _traceThread = null;
+            FreeBuffersLocked();
         }
 
-        bool exited = thread == null || !thread.IsAlive || thread.Join(2000);
-        if (exited) FreeUnmanaged(logfile, props);
-        GC.KeepAlive(cb);
+        flushToCancel?.CancelAndRelease();
+        if (traceToClose is not (0 or InvalidTraceHandle))
+        {
+            try { CloseTrace(traceToClose); } catch { }
+        }
+        if (sessionToStop != 0)
+        {
+            StopSession(sessionToStop, sessionName, sessionGuid);
+        }
+
+        if (thread != null && thread != Thread.CurrentThread && thread.IsAlive)
+        {
+            thread.Join(2000);
+        }
     }
 
-    private void FreeBuffers()
+    private void CleanupFailedStartLocked()
+    {
+        if (_traceHandle is not (0 or InvalidTraceHandle))
+        {
+            try { CloseTrace(_traceHandle); } catch { }
+            _traceHandle = InvalidTraceHandle;
+        }
+        if (_sessionHandle != 0)
+        {
+            StopSession(_sessionHandle, _sessionName, _sessionGuid);
+            _sessionHandle = 0;
+        }
+        FreeBuffersLocked();
+    }
+
+    private void FreeBuffersLocked()
     {
         FreeUnmanaged(_logfileBuffer, _propertiesBuffer);
         _logfileBuffer = IntPtr.Zero;
         _propertiesBuffer = IntPtr.Zero;
         _callbackHolder = null;
+    }
+
+    private static IntPtr AllocZeroedBuffer(int size)
+    {
+        IntPtr ptr = Marshal.AllocHGlobal(size);
+        Marshal.Copy(new byte[size], 0, ptr, size);
+        return ptr;
+    }
+
+    private static void StopSession(ulong sessionHandle, string? sessionName, Guid sessionGuid)
+    {
+        int structSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
+        int nameBytes = ((sessionName?.Length ?? 0) + 1) * sizeof(char);
+        int bufSize = structSize + Math.Max(1024, nameBytes + 64);
+        IntPtr buf = AllocZeroedBuffer(bufSize);
+        try
+        {
+            var prop = new EVENT_TRACE_PROPERTIES
+            {
+                Wnode = new WNODE_HEADER { BufferSize = (uint)bufSize, Guid = sessionGuid },
+                LoggerNameOffset = (uint)structSize
+            };
+            Marshal.StructureToPtr(prop, buf, false);
+            ControlTraceW(sessionHandle, sessionName, buf, 1);
+        }
+        catch { }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
     }
 
     private static void FreeUnmanaged(IntPtr logfile, IntPtr props)

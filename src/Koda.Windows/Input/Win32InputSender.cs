@@ -168,6 +168,39 @@ public static class Win32InputSender
         return sent == 2;
     }
 
+    private static void RollbackPartialKeyDowns(INPUT[] inputs, uint sent)
+    {
+        if (sent == 0 || sent >= inputs.Length) return;
+        var pressed = new List<ushort>();
+        for (int i = 0; i < sent; i++)
+        {
+            if (inputs[i].type != INPUT_KEYBOARD) continue;
+            var ki = inputs[i].u.ki;
+            if ((ki.dwFlags & KEYEVENTF_UNICODE) != 0 || ki.wVk == 0) continue;
+            if ((ki.dwFlags & KEYEVENTF_KEYUP) != 0)
+            {
+                int idx = pressed.LastIndexOf(ki.wVk);
+                if (idx >= 0) pressed.RemoveAt(idx);
+            }
+            else
+            {
+                pressed.Add(ki.wVk);
+            }
+        }
+        if (pressed.Count == 0) return;
+
+        var release = new INPUT[pressed.Count];
+        for (int i = 0; i < pressed.Count; i++)
+        {
+            release[i] = CreateKeyInput(pressed[pressed.Count - 1 - i], true);
+        }
+        uint released = SendInput((uint)release.Length, release, Marshal.SizeOf<INPUT>());
+        for (int i = (int)released; i < release.Length; i++)
+        {
+            HeldKeys.TryAdd(release[i].u.ki.wVk, 0);
+        }
+    }
+
     public static bool SendModifiedTap(ushort modifierVk, ushort keyVk)
     {
         var inputs = new[]
@@ -177,7 +210,10 @@ public static class Win32InputSender
             CreateKeyInput(keyVk, true),
             CreateKeyInput(modifierVk, true)
         };
-        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
+        uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        if (sent == inputs.Length) return true;
+        RollbackPartialKeyDowns(inputs, sent);
+        return false;
     }
 
     public static bool TryParseShortcut(string shortcut, out List<ushort> modifiers, out ushort mainKey)
@@ -186,19 +222,28 @@ public static class Win32InputSender
         mainKey = 0;
         if (string.IsNullOrWhiteSpace(shortcut)) return false;
 
-        string[] parts = shortcut.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] parts = shortcut.Split('+', StringSplitOptions.TrimEntries);
         foreach (string part in parts)
         {
+            if (part.Length == 0) return false;
             string upper = part.ToUpperInvariant();
-            if (upper is "CTRL" or "CONTROL" or "LCTRL" or "LEFTCTRL" or "LEFTCONTROL") modifiers.Add(VK_LCONTROL);
-            else if (upper is "RCTRL" or "RIGHTCTRL" or "RIGHTCONTROL") modifiers.Add(VK_RCONTROL);
-            else if (upper is "SHIFT" or "LSHIFT" or "LEFTSHIFT") modifiers.Add(VK_LSHIFT);
-            else if (upper is "RSHIFT" or "RIGHTSHIFT") modifiers.Add(VK_RSHIFT);
-            else if (upper is "ALT" or "LALT" or "LEFTALT") modifiers.Add(VK_LMENU);
-            else if (upper is "RALT" or "RIGHTALT") modifiers.Add(VK_RMENU);
-            else if (upper is "WIN" or "WINDOWS" or "LWIN" or "LEFTWIN") modifiers.Add(VK_LWIN);
-            else if (upper is "RWIN" or "RIGHTWIN") modifiers.Add(VK_RWIN);
-            else
+            ushort mod = upper switch
+            {
+                "CTRL" or "CONTROL" or "LCTRL" or "LEFTCTRL" or "LEFTCONTROL" => VK_LCONTROL,
+                "RCTRL" or "RIGHTCTRL" or "RIGHTCONTROL" => VK_RCONTROL,
+                "SHIFT" or "LSHIFT" or "LEFTSHIFT" => VK_LSHIFT,
+                "RSHIFT" or "RIGHTSHIFT" => VK_RSHIFT,
+                "ALT" or "LALT" or "LEFTALT" => VK_LMENU,
+                "RALT" or "RIGHTALT" => VK_RMENU,
+                "WIN" or "WINDOWS" or "LWIN" or "LEFTWIN" => VK_LWIN,
+                "RWIN" or "RIGHTWIN" => VK_RWIN,
+                _ => 0
+            };
+            if (mod != 0)
+            {
+                if (!modifiers.Contains(mod)) modifiers.Add(mod);
+                continue;
+            }
             {
                 ushort key = upper switch
                 {
@@ -256,7 +301,15 @@ public static class Win32InputSender
         for (int i = owned.Count - 1; i >= 0; i--) inputs.Add(CreateKeyInput(owned[i], true));
 
         var arr = inputs.ToArray();
-        return SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>()) == arr.Length;
+        uint sent = SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        if (sent == arr.Length)
+        {
+            foreach (ushort mod in owned) HeldKeys.TryRemove(mod, out _);
+            if (mainKey != 0) HeldKeys.TryRemove(mainKey, out _);
+            return true;
+        }
+        RollbackPartialKeyDowns(arr, sent);
+        return false;
     }
 
     public static bool SendShortcutDown(string shortcut)
@@ -267,8 +320,13 @@ public static class Win32InputSender
         if (mainKey != 0) inputs.Add(CreateKeyInput(mainKey, false));
         var arr = inputs.ToArray();
         uint sent = SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
-        for (int i = 0; i < sent; i++) HeldKeys.TryAdd(arr[i].u.ki.wVk, 0);
-        return sent == arr.Length;
+        if (sent == arr.Length)
+        {
+            for (int i = 0; i < arr.Length; i++) HeldKeys.TryAdd(arr[i].u.ki.wVk, 0);
+            return true;
+        }
+        RollbackPartialKeyDowns(arr, sent);
+        return false;
     }
 
     public static bool SendShortcutUp(string shortcut)
@@ -344,7 +402,10 @@ public static class Win32InputSender
             CreateKeyInput(VK_BACK, false),
             CreateKeyInput(VK_BACK, true)
         };
-        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
+        uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        if (sent == inputs.Length) return true;
+        RollbackPartialKeyDowns(inputs, sent);
+        return false;
     }
 
     public static bool IsCurrentProcessForeground()
@@ -388,7 +449,10 @@ public static class Win32InputSender
         var keys = HeldKeys.Keys.ToArray();
         if (keys.Length == 0) return;
         var inputs = keys.Select(k => CreateKeyInput(k, true)).ToArray();
-        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
-        HeldKeys.Clear();
+        uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        for (int i = 0; i < sent; i++)
+        {
+            HeldKeys.TryRemove(keys[i], out _);
+        }
     }
 }

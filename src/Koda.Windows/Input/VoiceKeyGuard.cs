@@ -18,7 +18,7 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
     private HookProc? _callback;
     private volatile bool _ownsF5;
     private long _holdStartedTick;
-    private ushort[] _requiredModifiers = [];
+    private volatile ushort[] _requiredModifiers = [];
     private int _allowedUsbDowns;
     private int _allowedUsbUps;
 
@@ -36,21 +36,30 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
 
     public bool Install()
     {
-        if (_hook != IntPtr.Zero) return true;
+        if (Volatile.Read(ref _hook) != IntPtr.Zero) return true;
         _callback = OnKeyboard;
-        _hook = SetWindowsHookExW(13, _callback, GetModuleHandleW(null), 0);
-        if (_hook == IntPtr.Zero)
+        IntPtr hook = SetWindowsHookExW(13, _callback, GetModuleHandleW(null), 0);
+        if (hook == IntPtr.Zero)
+        {
             KodaLog.Warn("VoiceKeyGuard", "Failed to install low-level keyboard hook");
-        return _hook != IntPtr.Zero;
+            return false;
+        }
+        if (Interlocked.CompareExchange(ref _hook, hook, IntPtr.Zero) != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(hook);
+        }
+        return true;
     }
 
     public void BeginShortcutHold(string shortcut, bool isHoldToTalk)
     {
+        _ownsF5 = false;
         if (Win32InputSender.TryParseShortcut(shortcut, out var mods, out ushort key) && key == Win32InputSender.VK_F5)
         {
             _requiredModifiers = mods.ToArray();
             Volatile.Write(ref _allowedUsbDowns, 1);
             Volatile.Write(ref _allowedUsbUps, isHoldToTalk ? 0 : 1);
+            Volatile.Write(ref _holdStartedTick, Environment.TickCount64);
             _ownsF5 = true;
         }
         else
@@ -58,9 +67,19 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
             _requiredModifiers = [];
             Volatile.Write(ref _allowedUsbDowns, 0);
             Volatile.Write(ref _allowedUsbUps, 0);
-            _ownsF5 = false;
+            Volatile.Write(ref _holdStartedTick, Environment.TickCount64);
         }
-        Volatile.Write(ref _holdStartedTick, Environment.TickCount64);
+    }
+
+    /// <summary>
+    /// Grants one outgoing USB/IP F5 KeyUp token before releasing a HoldToTalk F5 dictation shortcut.
+    /// </summary>
+    public void PrepareHoldRelease()
+    {
+        if (_ownsF5)
+        {
+            Interlocked.Increment(ref _allowedUsbUps);
+        }
     }
 
     public void EndShortcutHold()
@@ -71,18 +90,60 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
         Volatile.Write(ref _allowedUsbUps, 0);
     }
 
-    private bool AreRequiredModifiersDown()
+    private static bool TryConsumeToken(ref int counter)
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref counter);
+            if (current <= 0) return false;
+            if (Interlocked.CompareExchange(ref counter, current - 1, current) == current) return true;
+        }
+    }
+
+    private bool AreRequiredModifiersDown(Func<ushort, bool> isKeyDown)
     {
         var mods = _requiredModifiers;
         for (int i = 0; i < mods.Length; i++)
         {
-            if (!Win32InputSender.IsKeyPhysicallyDown(mods[i])) return false;
+            if (!isKeyDown(mods[i])) return false;
         }
         return true;
     }
 
+    internal bool ShouldBlockF5(bool isUp, bool isInjected, long nowTick, Func<ushort, bool>? isModifierDown = null)
+    {
+        if (isInjected) return false;
+
+        if (_ownsF5)
+        {
+            long heldMs = nowTick - Volatile.Read(ref _holdStartedTick);
+            if (heldMs > HardHoldCapMs || (heldMs > StaleHoldTimeoutMs && !isVoiceActive()))
+            {
+                _ownsF5 = false;
+            }
+            else
+            {
+                if (isUp)
+                {
+                    if (TryConsumeToken(ref _allowedUsbUps))
+                        return false;
+                }
+                else if (Volatile.Read(ref _allowedUsbDowns) > 0 &&
+                         AreRequiredModifiersDown(isModifierDown ?? Win32InputSender.IsKeyPhysicallyDown) &&
+                         TryConsumeToken(ref _allowedUsbDowns))
+                {
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        return isVoiceActive();
+    }
+
     private IntPtr OnKeyboard(int code, IntPtr message, IntPtr data)
     {
+        IntPtr hook = Volatile.Read(ref _hook);
         try
         {
             if (code >= 0)
@@ -91,55 +152,35 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
                 if (vk == Win32InputSender.VK_F5)
                 {
                     uint flags = (uint)Marshal.ReadInt32(data, 8);
-                    if ((flags & 0x10) == 0) // non-injected (hardware or USB/IP)
+                    bool isInjected = (flags & 0x10) != 0;
+                    bool isUp = message.ToInt64() is 0x101 or 0x105;
+                    if (ShouldBlockF5(isUp, isInjected, Environment.TickCount64))
                     {
-                        if (_ownsF5)
-                        {
-                            long heldMs = Environment.TickCount64 - Volatile.Read(ref _holdStartedTick);
-                            if ((heldMs > HardHoldCapMs && !isVoiceActive()) || (heldMs > StaleHoldTimeoutMs && !isVoiceActive()))
-                            {
-                                _ownsF5 = false;
-                            }
-                            else
-                            {
-                                bool isUp = message.ToInt64() is 0x101 or 0x105;
-                                if (isUp)
-                                {
-                                    if (Interlocked.Decrement(ref _allowedUsbUps) >= 0)
-                                        return CallNextHookEx(_hook, code, message, data);
-                                    Interlocked.Increment(ref _allowedUsbUps);
-                                }
-                                else if (Volatile.Read(ref _allowedUsbDowns) > 0 &&
-                                         AreRequiredModifiersDown() &&
-                                         Interlocked.Decrement(ref _allowedUsbDowns) >= 0)
-                                {
-                                    return CallNextHookEx(_hook, code, message, data);
-                                }
-                                return (IntPtr)1;
-                            }
-                        }
-
-                        if (isVoiceActive())
-                        {
-                            return (IntPtr)1;
-                        }
+                        return (IntPtr)1;
                     }
                 }
             }
         }
         catch { }
 
-        return CallNextHookEx(_hook, code, message, data);
+        return CallNextHookEx(hook, code, message, data);
     }
+
+    private void CleanupHook()
+    {
+        IntPtr hook = Interlocked.Exchange(ref _hook, IntPtr.Zero);
+        if (hook != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(hook);
+        }
+    }
+
+    ~VoiceKeyGuard() => CleanupHook();
 
     public void Dispose()
     {
         EndShortcutHold();
-        if (_hook != IntPtr.Zero)
-        {
-            UnhookWindowsHookEx(_hook);
-            _hook = IntPtr.Zero;
-        }
+        CleanupHook();
         GC.KeepAlive(_callback);
         GC.SuppressFinalize(this);
     }
