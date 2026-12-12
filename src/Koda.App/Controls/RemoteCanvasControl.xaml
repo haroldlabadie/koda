@@ -182,11 +182,11 @@
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
 
-                <!-- Center status LED / mic port between Power and Input -->
+                <!-- Center status LED between Power and Input -->
                 <Border x:Name="StatusLedDot" Width="5" Height="5" Canvas.Left="71.5" Canvas.Top="341.5"
                         CornerRadius="2.5"
                         Background="{DynamicResource RemoteLedIdle}"
-                        ToolTip="状态指示灯 / 麦克风孔" />
+                        ToolTip="状态指示灯" />
 
                 <Border x:Name="BtnInput" Width="28" Height="28" Canvas.Left="96" Canvas.Top="330"
                         CornerRadius="14"

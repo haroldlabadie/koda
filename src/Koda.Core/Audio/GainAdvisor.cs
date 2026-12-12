@@ -134,7 +134,7 @@ public sealed class GainAdvisor
                     null,
                     estimatedPct,
                     snapshot.Length,
-                    "输入音量仍然偏小，建议靠近正面下方麦克风孔说话");
+                    "输入音量仍然偏小，建议靠近顶部麦克风说话");
             }
         }
 

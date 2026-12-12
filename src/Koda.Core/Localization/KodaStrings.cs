@@ -31,7 +31,7 @@ public static class KodaStrings
         GainAdviceKind.TooLoud when advice.RecommendedDb is double rec => T($"最近录音偏大，建议调至 {GainAdvisor.FormatDb(rec)}", $"Input is hot — recommend {GainAdvisor.FormatDb(rec)}"),
         GainAdviceKind.TooLoud => T("输入音量仍然偏大，建议说话时离遥控器稍远一点", "Input is still hot — speak slightly further from the remote"),
         GainAdviceKind.TooQuiet when advice.RecommendedDb is double rec => T($"最近录音偏小，建议调至 {GainAdvisor.FormatDb(rec)}", $"Input is quiet — recommend {GainAdvisor.FormatDb(rec)}"),
-        GainAdviceKind.TooQuiet => T("输入音量仍然偏小，建议靠近正面下方麦克风孔说话", "Input is still quiet — speak closer to the front mic hole"),
+        GainAdviceKind.TooQuiet => T("输入音量仍然偏小，建议靠近顶部麦克风说话", "Input is still quiet — speak closer to the top microphone"),
         _ => advice.Summary
     };
 
