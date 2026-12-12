@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
 using System.Windows.Threading;
 using Koda.App.Services;
@@ -8,6 +9,7 @@ using Koda.Core.Interfaces;
 using Koda.Core.Localization;
 using Koda.Core.Protocol;
 using Koda.Windows.Audio;
+using Koda.Windows.Bluetooth;
 using Koda.Windows.Input;
 using Xunit;
 using Xunit.Abstractions;
@@ -421,6 +423,172 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
         Assert.True(Koda.Windows.Bluetooth.BleConnectionWatcher.TryParseBluetoothAddress(
             "BluetoothLE#BluetoothLE00:11:22:33:44:55-39:91:f5:55:60:26", null, out ulong fromId));
         Assert.Equal(0x3991F5556026UL, fromId);
+    }
+
+    [Fact]
+    public async Task G9N9NBluetoothLink_StopVoiceExitsDrainingEvenWhenAudioSinkHangs()
+    {
+        using var unblock = new ManualResetEventSlim(false);
+        var sink = new HangingAudioSink(unblock);
+        using var link = new G9N9NBluetoothLink(sink);
+
+        bool ended = false;
+        link.VoiceEnded += _ => ended = true;
+        link.SetStreamingStateForTest("Remote");
+
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            bool stopped = await link.StopVoiceAsync(skipRemoteCloseWait: true);
+            sw.Stop();
+
+            Assert.True(stopped);
+            Assert.Equal(VoicePhase.Idle, link.Phase);
+            Assert.True(ended);
+            Assert.True(sw.ElapsedMilliseconds < 3000, $"StopVoiceAsync took too long: {sw.ElapsedMilliseconds}ms");
+        }
+        finally
+        {
+            unblock.Set();
+        }
+    }
+
+    [Fact]
+    public async Task G9N9NBluetoothLink_StopVoiceExitsDrainingWhenAudioSinkThrows()
+    {
+        var sink = new ThrowingAudioSink();
+        using var link = new G9N9NBluetoothLink(sink);
+
+        bool ended = false;
+        link.VoiceEnded += _ => ended = true;
+        link.SetStreamingStateForTest("Remote");
+
+        bool stopped = await link.StopVoiceAsync(skipRemoteCloseWait: true);
+
+        Assert.True(stopped);
+        Assert.Equal(VoicePhase.Idle, link.Phase);
+        Assert.True(ended);
+    }
+
+    [Fact]
+    public async Task G9N9NBluetoothLink_DisconnectExitsEvenWhenAudioSinkStopHangs()
+    {
+        using var unblock = new ManualResetEventSlim(false);
+        var sink = new HangingAudioSink(unblock);
+        using var link = new G9N9NBluetoothLink(sink);
+        link.SetStreamingStateForTest("Remote");
+
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            await link.DisconnectAsync();
+            sw.Stop();
+
+            Assert.Equal(VoicePhase.Idle, link.Phase);
+            Assert.False(link.IsReady);
+            Assert.True(sw.ElapsedMilliseconds < 2500, $"DisconnectAsync took too long: {sw.ElapsedMilliseconds}ms");
+        }
+        finally
+        {
+            unblock.Set();
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_ReconnectNowHopsOffCallerThreadImmediately()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-reconn-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            store.Update(cfg => cfg.Remote = new RemoteRecord { BluetoothAddress = 0x112233445566UL, Name = "Chromecast Remote" });
+            var sink = new FakeAudioSink();
+            var link = new BlockingConnectLink(syncDelayMs: 250);
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher);
+
+            var sw = Stopwatch.StartNew();
+            Task reconnectTask = controller.ReconnectNowAsync();
+            Task duplicateTask = controller.ReconnectNowAsync();
+            sw.Stop();
+
+            Assert.True(sw.ElapsedMilliseconds < 100, $"ReconnectNowAsync blocked caller thread for {sw.ElapsedMilliseconds}ms");
+            await Task.WhenAll(reconnectTask, duplicateTask);
+            Assert.Equal(1, link.ConnectCalls);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private sealed class HangingAudioSink(ManualResetEventSlim unblock) : IAudioSink
+    {
+        public bool IsPlaying => true;
+        public bool Prepare() => true;
+        public bool Start(bool preservePreparedBuffer = false) => true;
+        public void WriteSamples(ReadOnlySpan<short> samples) { }
+        public Task DrainAsync(int maxTimeoutMs = 200, CancellationToken ct = default) =>
+            Task.Run(() => unblock.Wait(TimeSpan.FromSeconds(10)));
+        public void Stop() => unblock.Wait(TimeSpan.FromSeconds(10));
+        public AudioHealthState ProbeHealth(out string detail) { detail = "ok"; return AudioHealthState.Ready; }
+        public void Dispose() { }
+    }
+
+    private sealed class ThrowingAudioSink : IAudioSink
+    {
+        public bool IsPlaying => true;
+        public bool Prepare() => true;
+        public bool Start(bool preservePreparedBuffer = false) => true;
+        public void WriteSamples(ReadOnlySpan<short> samples) { }
+        public Task DrainAsync(int maxTimeoutMs = 200, CancellationToken ct = default) =>
+            Task.FromException(new InvalidOperationException("simulated drain error"));
+        public void Stop() => throw new InvalidOperationException("simulated stop error");
+        public AudioHealthState ProbeHealth(out string detail) { detail = "ok"; return AudioHealthState.Ready; }
+        public void Dispose() { }
+    }
+
+    private sealed class BlockingConnectLink(int syncDelayMs) : IG9N9NLink
+    {
+        public int ConnectCalls { get; private set; }
+        public bool IsConnected => false;
+        public bool IsReady => false;
+        public ConnectionState ConnectionState => ConnectionState.Disconnected;
+        public string ConnectionDetail => string.Empty;
+        public VoicePhase Phase => VoicePhase.Idle;
+        public ulong ConnectedAddress => 0;
+        public string ConnectedName => string.Empty;
+        public ushort? ProductVersion => null;
+        public string? FirmwareRevision => null;
+        public string? Manufacturer => null;
+        public int BatteryPercent => -1;
+        public EtwFilterHints EtwHints => default;
+        public NativeVoiceMode NativeVoiceMode { get; set; }
+        public int NativeHoldThresholdMs { get; set; } = 550;
+        public float LinearGain { get; set; } = 1f;
+        public int AutoStopMinutes { get; set; } = 5;
+        public bool AutoRecoverSilentStream { get; set; } = true;
+        public event Action<bool, string>? ConnectionChanged { add { } remove { } }
+        public event Action<VoicePhase>? PhaseChanged { add { } remove { } }
+        public event Action<float>? AudioLevelChanged { add { } remove { } }
+        public event Action? VoiceStarted { add { } remove { } }
+        public event Action<VoiceSessionTelemetry?>? VoiceEnded { add { } remove { } }
+        public event Action<string>? DiagnosticNotice { add { } remove { } }
+        public event Action? DeviceInfoUpdated { add { } remove { } }
+        public Task<IReadOnlyList<DiscoveredRemote>> FindPairedRemotesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<DiscoveredRemote>>([]);
+        public Task<bool> ConnectAsync(ulong bluetoothAddress, CancellationToken ct = default)
+        {
+            Thread.Sleep(syncDelayMs);
+            ConnectCalls++;
+            return Task.FromResult(true);
+        }
+        public Task DisconnectAsync() => Task.CompletedTask;
+        public Task ProbeGattMarkerAsync(Guid marker, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<bool> StartVoiceAsync(string triggerSource = "Host") => Task.FromResult(false);
+        public Task<bool> StopVoiceAsync(bool skipRemoteCloseWait = false) => Task.FromResult(false);
+        public void Dispose() { }
     }
 
     private sealed class FakeAudioSink : IAudioSink

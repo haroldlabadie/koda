@@ -79,6 +79,7 @@ public sealed class KodaController : IDisposable
     private int _consecutiveConnectFailures;
     private int _etwRecoveryAttempts;
     private int _etwRecoveryInFlight;
+    private int _reconnectInFlight;
     private bool _mappingPausedForCapture;
     private bool _disposed;
 
@@ -219,31 +220,49 @@ public sealed class KodaController : IDisposable
         return await _link.ConnectAsync(address, ct).ConfigureAwait(false);
     }
 
-    public async Task ReconnectNowAsync()
+    public Task ReconnectNowAsync()
     {
-        ulong addr = Config.Remote?.BluetoothAddress ?? 0;
-        if (addr != 0)
-        {
-            if (await _link.ConnectAsync(addr).ConfigureAwait(false))
-            {
-                _consecutiveConnectFailures = 0;
-                return;
-            }
-        }
+        if (Interlocked.Exchange(ref _reconnectInFlight, 1) != 0)
+            return Task.CompletedTask;
 
-        var found = await _link.FindPairedRemotesAsync().ConfigureAwait(false);
-        if (found.Count > 0)
+        // Hop off the caller thread (WPF UI thread) immediately before touching BLE/audio state.
+        return Task.Run(async () =>
         {
-            var preferred = found.FirstOrDefault(r => r.IsConnected);
-            var target = preferred.BluetoothAddress != 0 ? preferred : found[0];
-            await ConnectRemoteAsync(target.BluetoothAddress, target.Name).ConfigureAwait(false);
-        }
-        else
-        {
-            NoticeRaised?.Invoke(KodaStrings.T(
-                "未发现已配对的 Chromecast 遥控器，请先在 Windows 蓝牙中配对",
-                "No paired Chromecast Remote found. Pair it in Windows Bluetooth settings first."));
-        }
+            try
+            {
+                ulong addr = Config.Remote?.BluetoothAddress ?? 0;
+                if (addr != 0)
+                {
+                    if (await _link.ConnectAsync(addr).ConfigureAwait(false))
+                    {
+                        _consecutiveConnectFailures = 0;
+                        return;
+                    }
+                }
+
+                var found = await _link.FindPairedRemotesAsync().ConfigureAwait(false);
+                if (found.Count > 0)
+                {
+                    var preferred = found.FirstOrDefault(r => r.IsConnected);
+                    var target = preferred.BluetoothAddress != 0 ? preferred : found[0];
+                    await ConnectRemoteAsync(target.BluetoothAddress, target.Name).ConfigureAwait(false);
+                }
+                else
+                {
+                    NoticeRaised?.Invoke(KodaStrings.T(
+                        "未发现已配对的 Chromecast 遥控器，请先在 Windows 蓝牙中配对",
+                        "No paired Chromecast Remote found. Pair it in Windows Bluetooth settings first."));
+                }
+            }
+            catch (Exception ex)
+            {
+                KodaLog.Warn("Controller", $"ReconnectNowAsync error: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _reconnectInFlight, 0);
+            }
+        });
     }
 
     public void ApplyConfigToServices()

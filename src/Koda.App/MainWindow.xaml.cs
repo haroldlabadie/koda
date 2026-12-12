@@ -1091,17 +1091,25 @@ public partial class MainWindow : Window
 
     private async void OnRefreshHealthClick(object sender, RoutedEventArgs e)
     {
-        _controller.RefreshAudioHealth();
-        if (!_controller.Link.IsReady)
-            await _controller.ReconnectNowAsync();
-        else
-            await _controller.Link.RefreshBatteryAsync();
-        RefreshStatusUi();
-        string audioStatus = KodaStrings.FormatAudioHealth(_controller.AudioHealth, _controller.AudioHealthDetail);
-        string linkStatus = _controller.Link.IsReady
-            ? KodaStrings.T("遥控器已连接", "Remote connected")
-            : KodaStrings.T("遥控器未连接", "Remote disconnected");
-        ShowNotice(KodaStrings.T($"检测完成：{audioStatus} · {linkStatus}", $"Check complete: {audioStatus} · {linkStatus}"));
+        BtnRecheck.IsEnabled = false;
+        try
+        {
+            await Task.Run(() => _controller.RefreshAudioHealth());
+            if (!_controller.Link.IsReady)
+                await _controller.ReconnectNowAsync();
+            else
+                await _controller.Link.RefreshBatteryAsync();
+            RefreshStatusUi();
+            string audioStatus = KodaStrings.FormatAudioHealth(_controller.AudioHealth, _controller.AudioHealthDetail);
+            string linkStatus = _controller.Link.IsReady
+                ? KodaStrings.T("遥控器已连接", "Remote connected")
+                : KodaStrings.T("遥控器未连接", "Remote disconnected");
+            ShowNotice(KodaStrings.T($"检测完成：{audioStatus} · {linkStatus}", $"Check complete: {audioStatus} · {linkStatus}"));
+        }
+        finally
+        {
+            BtnRecheck.IsEnabled = true;
+        }
     }
 
     private void OnOpenLogFolderClick(object sender, RoutedEventArgs e)
