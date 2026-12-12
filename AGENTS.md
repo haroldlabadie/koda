@@ -1,56 +1,55 @@
-# Koda — Agent & Contributor Entry Point
+# Koda — 开发者与 AI 助手入口
 
-Start here when troubleshooting a user's Chromecast Voice Remote (`G9N9N`) setup, analyzing `koda.log`, or modifying the Koda codebase.
+排查 Chromecast 语音遥控器（`G9N9N`）问题、分析 `koda.log` 或修改 Koda 代码前，请先阅读本文件与 `docs/` 目录。
 
-## Documentation Map
+## 文档导航
 
-- [docs/index.md](docs/index.md) — Full documentation index
-- [docs/hardware-and-protocol.md](docs/hardware-and-protocol.md) — Hardware identification (genuine Google G9N9N vs. Zhuhai Jieli `zhuhai_jieli` / `REV_011B`), BLE GATT UUIDs, ATVV 1.0 protocol, and firmware quirks
-- [docs/architecture.md](docs/architecture.md) — Solution layout, real-time audio/ETW pipelines, DSP, input injection, and UI invariants
-- [docs/troubleshooting.md](docs/troubleshooting.md) — Symptom-to-log-to-fix reference (UIPI focus, VB-CABLE, 60 s cutoff, ETW redaction, battery cache)
-- [docs/development.md](docs/development.md) — Build, test, headless WPF UI self-test, screenshot rendering, and release packaging
+- [docs/index.md](docs/index.md) — 文档总目录
+- [docs/hardware-and-protocol.md](docs/hardware-and-protocol.md) — 硬件识别（珠海杰理 `zhuhai_jieli` / `REV_011B` 实测数据与 Google 原厂对比）、BLE GATT UUID、ATVV 1.0 协议与固件特性
+- [docs/architecture.md](docs/architecture.md) — 项目分层、实时语音与 ETW 按键链路、DSP 处理、快捷键注入、界面约定及跨平台扩展边界
+- [docs/troubleshooting.md](docs/troubleshooting.md) — 常见故障、日志特征与排查步骤
+- [docs/development.md](docs/development.md) — 本地构建、单元测试、无头 WPF 界面自检、截图生成与发布打包
 
-## Runtime Locations on Windows
+## Windows 运行时路径
 
-- **Config**: `%APPDATA%\Koda\config.json`
-- **Rolling log**: `%APPDATA%\Koda\logs\koda.log` (most issues can be diagnosed directly from the last 100 lines)
-- **Default install path**: `%ProgramFiles%\Koda\Koda.exe`
-- **Local single-file publish**: `publish\win-x64-single\Koda.exe` (gitignored)
+- **用户配置**：`%APPDATA%\Koda\config.json`
+- **运行日志**：`%APPDATA%\Koda\logs\koda.log`（多数连接、录音与按键问题可直接通过末尾 100 行日志定位）
+- **默认安装目录**：`%ProgramFiles%\Koda\Koda.exe`
+- **本地单文件输出**：`publish\win-x64-single\Koda.exe`（不纳入 Git 跟踪）
 
-## Core Hardware Fingerprints
+## 实测硬件指纹（珠海杰理 `0x011B`）
 
-Koda targets the **Google Chromecast with Google TV Voice Remote (`G9N9N`)**, with deep workarounds for the widely sold aftermarket replacement built on **Zhuhai Jieli Technology (珠海杰理科技)** BLE silicon:
+当前已在采用 **珠海杰理科技（Zhuhai Jieli）** BLE 芯片的替换款 G9N9N 遥控器上完成实机验证（Google 原厂 G9N9N 遵循同一套 ATVV 1.0 / HID 协议，但尚未在原厂真机上实测）：
 
-| Signal | Value |
+| 特征项 | 实测值 |
 |---|---|
-| BLE Name | `Chromecast Remote` |
-| PnP Hardware ID | `VID_18D1&PID_9450&REV_011B` (spoofs Google VID `0x18D1` / PID `0x9450`, revision `0x011B`) |
-| GATT Manufacturer (`0x2A29`) | `zhuhai_jieli` |
-| GATT Firmware (`0x2A26`) | `0.0.1` |
-| ATVV Voice Service | `AB5E0001-5A21-4F05-BC7D-AF01F617B664` (`TX` `0002`, `Audio` `0003`, `Control` `0004`) |
-| JieLi Vendor Service | `0000AE40-0000-1000-8000-00805F9B34FB` |
-| ETW Provider | `Microsoft-Windows-Bluetooth-Bthport` (`8a1f9517-3a8c-4a9e-a018-4f17a200f277`, Event `402`) |
+| 蓝牙设备名 | `Chromecast Remote` |
+| PnP 硬件 ID | `VID_18D1&PID_9450&REV_011B` |
+| GATT 厂商名（`0x2A29`） | `zhuhai_jieli` |
+| GATT 型号 / 固件 / 硬件版本 | `model='hid_mouse'`、`fw='0.0.1'`、`hw='CR PVT/MP0.0.1'` |
+| ATVV 语音服务 | `AB5E0001-5A21-4F05-BC7D-AF01F617B664`（`TX` `0002`、`Audio` `0003`、`Control` `0004`） |
+| 杰理私有服务 | `0000AE40-0000-1000-8000-00805F9B34FB` |
+| ETW 提供程序 | `Microsoft-Windows-Bluetooth-Bthport`（`8a1f9517-3a8c-4a9e-a018-4f17a200f277`，Event `402`） |
 
-## Build & Verification Commands
+## 常用构建与验证命令
 
 ```powershell
-# 1. Unit tests (Koda.Core + Koda.Windows + Koda.App controller logic)
+# 1. 运行单元测试
 dotnet test Koda.slnx -c Release
 
-# 2. Headless WPF UI self-test (run Koda.dll via dotnet to avoid UAC manifest elevation prompt)
+# 2. 无头 WPF 界面自检（通过 dotnet 启动 Koda.dll，避免触发 Koda.exe 的 UAC 提权弹窗）
 dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --self-test-ui
 
-# 3. Regenerate EN + ZH Dark/Light screenshots for README
+# 3. 重新生成中英文深浅色界面截图
 dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --render-preview docs\images
 
-# 4. Publish self-contained single-file executable
+# 4. 本地打包单文件可执行程序
 .\scripts\publish.ps1 -SingleFile -OutputDir publish\win-x64-single
 ```
 
-## Key Invariants When Editing Code
+## 代码修改约束
 
-1. **Zero UI layout shift**: The top navigation pill (`HeaderNavPill`) stays strictly centered regardless of `HeaderRecordingPill`; `GainAdviceRow` keeps a fixed height whether `BtnApplyGainAdvice` is visible or hidden; `NoticeBanner` floats at the top as an overlay (`Panel.ZIndex="50"`). All three are asserted in `--self-test-ui`.
-2. **Bilingual UI parity**: Every user-visible string in `Koda.App` and `Koda.Core` must go through `KodaStrings` (`AppLanguage.ZhCn` and `AppLanguage.EnUs`). Unit tests must not depend on the host OS `CurrentUICulture`.
-3. **No `DropShadowEffect` on text surfaces**: Put drop shadows on a non-hit-testable sibling `Border` so WPF ClearType text stays crisp.
-4. **Uncached BLE battery reads**: Always read GATT `0x2A19` with `BluetoothCacheMode.Uncached` and keep `_batteryService` referenced for the lifetime of the connection so Windows does not serve stale cached battery percentages or GC notification handlers.
-5. **Commit messages**: Use lowercase English Conventional Commits (`<type>(<scope>): <summary>`).
+1. **界面零布局抖动**：顶部导航胶囊（`HeaderNavPill`）不因 `HeaderRecordingPill` 显隐偏移；`GainAdviceRow` 保持固定高度，不因建议按钮显隐挤压下方控件；`NoticeBanner` 位于顶部覆盖层（`Panel.ZIndex="50"`）。以上三项均在 `--self-test-ui` 中自动断言。
+2. **双语界面一致**：用户可见文本统一通过 `KodaStrings` 提供中英文；单元测试不得依赖宿主机系统语言。
+3. **文字层不直接挂 `DropShadowEffect`**：阴影放在不响应命中的兄弟 `Border` 上，避免 WPF 栅格化导致文字发虚。
+4. **文档与提交规范**：`docs/` 下的文档统一使用中文；Git 提交信息使用小写英文 Conventional Commits（`<type>(<scope>): <summary>`）。

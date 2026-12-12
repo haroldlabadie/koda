@@ -1,115 +1,110 @@
-# Troubleshooting Guide
+# 故障排查手册
 
-When diagnosing any issue with Koda (or assisting a user as an AI agent), start by inspecting the rolling log file:
+排查问题时，建议先查看运行日志末尾 120 行：
 
 ```powershell
 Get-Content "$env:APPDATA\Koda\logs\koda.log" -Tail 120
 ```
 
-Configuration is stored at `%APPDATA%\Koda\config.json`. You can also click **Settings → Recheck** inside Koda to re-probe VB-CABLE, ETW, BLE connection, and uncached battery level.
+用户配置文件位于 `%APPDATA%\Koda\config.json`。也可以在 Koda 的 **设置 → 重新检测** 中一键复查虚拟麦克风、按键监听和蓝牙连接状态。
 
 ---
 
-## Quick Symptom Index
+## 常见问题速查
 
-| Symptom | Most Likely Cause | Jump To |
+| 现象 | 常见原因 | 对应章节 |
 |---|---|---|
-| Pressing Netflix / Voice starts recording in Koda, but WeChat Input / IME voice bar does not appear | Focus is on Koda's elevated window (Windows UIPI) | [1. Elevated Focus / UIPI](#1-dictation-bar-does-not-appear-when-koda-is-focused) |
-| Dictation bar opens, then says "Volume too low" / no voice heard | Wrong mic selected in dictation app, muted `CABLE Input`, or stale WASAPI audio device | [2. Silent Audio / VB-CABLE](#2-volume-too-low-or-silent-audio-vb-cable) |
-| Recording stops or pauses briefly around 45–60 seconds | Zhuhai Jieli `0x011B` 60 s firmware cutoff & ~1.5 s ADC restart | [3. 60-Second Cutoff & Renewal](#3-60-second-cutoff-and-pause-aware-renewal) |
-| Remote connects, but Netflix / YouTube / D-Pad remapping does not respond | BthPort ETW capture not bound, redaction enabled, or not running as Administrator | [4. Button Remapping / ETW Issues](#4-buttons-do-not-respond-etw-capture) |
-| Battery percentage stays frozen at one number (e.g. `88%`) | Windows PnP stale BLE cache or outdated Koda version | [5. Stuck Battery Percentage](#5-battery-percentage-looks-stuck) |
-| Remote is paired in Windows but Koda stays "Disconnected" | Remote is in deep sleep or stale Windows BLE pairing bond | [6. BLE Connection & Reconnect](#6-remote-paired-but-stays-disconnected) |
-| Shortcut works in Notepad but not in a specific app or game | Target app expects specific hotkey mode or blocks `SendInput` | [7. Shortcut & App Compatibility](#7-dictation-shortcut-or-app-compatibility) |
+| 按语音键后 Koda 显示正在录音，但微信输入法等语音条不弹出 | 当前焦点停留在管理员权限的 Koda 窗口（Windows UIPI 隔离） | [1. 焦点在 Koda 窗口](#1-焦点在-koda-窗口时语音输入法不弹出) |
+| 语音条已弹出，但提示“音量过小”或识别不到声音 | 输入法未选中 `CABLE Output`、虚拟声卡被静音或声卡拓扑变化 | [2. 音量过小或无声](#2-音量过小或无声vb-cable) |
+| 连续说话接近 1 分钟时停顿约 1.5 秒或中断 | 珠海杰理 `0x011B` 固件 60 秒硬断麦与重开麦初始化延迟 | [3. 60 秒断麦与语间续期](#3-60-秒断麦与语间续期) |
+| 遥控器已连接，但按键映射没有反应 | ETW 按键监听未绑定、数据包被系统脱敏或未以管理员权限运行 | [4. 按键映射无响应](#4-按键映射无响应etw-监听) |
+| 界面电量长期固定显示 `88%` | 珠海杰理 `0x011B` 固件通过 `0x2A19` 持续返回固定值 `88` | [5. 电量长期显示 88%](#5-电量长期固定在-88) |
+| 蓝牙已配对，但 Koda 一直显示未连接 | 遥控器休眠未唤醒、蓝牙配对信息异常或电池电压不足 | [6. 蓝牙无法连接或频繁断连](#6-蓝牙已配对但无法连接或频繁断连) |
+| 快捷键在部分软件中无效 | 输入法触发方式不匹配或快捷键设置不一致 | [7. 快捷键与输入法兼容](#7-快捷键与输入法兼容) |
 
 ---
 
-## 1. Dictation Bar Does Not Appear When Koda Is Focused
+## 1. 焦点在 Koda 窗口时语音输入法不弹出
 
-**Log / UI clue**:
-- Top notice banner says: `Focus is on the elevated Koda window...` / `当前焦点在管理员权限的 Koda 窗口...`
-- `koda.log` shows voice streaming started normally (`open=16ms`), and hotkey was sent, yet the IME UI never appeared.
+**现象与日志特征**：
+- 顶部提示条提示当前焦点在管理员权限的 Koda 窗口。
+- `koda.log` 中语音流正常开启（如 `open=16ms`），但输入法界面没有响应。
 
-**Cause**:
-Windows BthPort ETW requires Administrator privileges, so Koda runs elevated. Windows **UIPI (User Interface Privilege Isolation)** blocks non-elevated input methods (such as WeChat Input) from showing their voice bar while an elevated window owns keyboard focus.
+**原因**：
+Windows BthPort ETW 需要管理员权限，Koda 以提权身份运行。Windows 安全隔离机制（UIPI）会阻止普通权限输入法在提权窗口处于前台焦点时弹出语音条。
 
-**Fix**:
-1. Click inside the target text field in any normal window (browser, editor, chat app, terminal) before pressing the remote voice button.
-2. In normal use, keep Koda minimized to the system tray.
-
----
-
-## 2. "Volume Too Low" or Silent Audio (VB-CABLE)
-
-**Log clues**:
-- `koda.log` shows `Voice ended (..., peak=0.00, ...)` or `Silent stream detected -> healing`.
-- Or `Settings → Virtual Mic (VB-CABLE)` shows an error instead of `VB-CABLE ready`.
-
-**Fix checklist**:
-1. Confirm [VB-CABLE](https://vb-audio.com/Cable/) is installed.
-2. In your **dictation software** (WeChat Input, Doubao Input, Windows Sound Recording settings), select **`CABLE Output (VB-Audio Virtual Cable)`** as the microphone.
-3. In Windows Sound Output settings, keep your real speakers/headphones as the default playback device — **do not** set `CABLE Input` as default system speakers (otherwise system audio leaks into your dictation mic).
-4. Make sure **Voice → Auto-Recover Silent Stream** is enabled.
-5. Check **Voice → Mic Gain**: after a couple of real voice sessions, Koda displays an inline recommendation (e.g. `Apply +18 dB`) targeting ~72% peak.
-6. If audio broke right after plugging/unplugging a monitor or USB audio dock, click **Settings → Recheck** (or let Koda's automatic WASAPI rebuild handle the next press).
+**解决方式**：
+1. 先点击任意普通应用窗口（浏览器、聊天软件、编辑器等）中的输入框，再按遥控器语音键。
+2. 日常使用时将 Koda 最小化到系统托盘即可。
 
 ---
 
-## 3. 60-Second Cutoff and Pause-Aware Renewal
+## 2. “音量过小”或无声（VB-CABLE）
 
-**Log clues**:
-- `koda.log` shows `Hardware info: mfr='zhuhai_jieli', fw='0.0.1', ..., ver=0x011B`.
-- Around 42–57.5 s into a continuous recording, `koda.log` logs:
-  `Renewing 0x011B audio window (reason=SpeechPause, pause=...ms, ...)` followed by `stopAck=16ms, startAck=47ms, postStart=1500ms`.
+**日志特征**：
+- `koda.log` 出现 `peak=0.00` 或 `Silent stream detected`。
+- **设置 → 虚拟麦克风（VB-CABLE）** 显示异常。
 
-**What is happening**:
-Zhuhai Jieli `0x011B` firmware enforces a hard 60.0 s (`3750`-packet) microphone cap and ignores ATVV `MIC_EXTEND`. When Koda reopens the mic, the remote firmware takes ~1.5 s to reinitialize its internal ADC/codec before sending the next audio packet.
-
-**How Koda minimizes disruption**:
-- Starting at **42 s**, Koda waits for a natural pause (`>= 450 ms`, dropping to `260 ms` after 52 s) and performs the 1.5 s renewal between sentences instead of cutting off mid-word.
-- For best long-form dictation on `0x011B`, pause briefly (~1–2 seconds) between paragraphs when dictating for over a minute, or stop/restart between long thoughts.
-
----
-
-## 4. Buttons Do Not Respond (ETW Capture)
-
-**Log clues**:
-- Bottom-left status dot **Key Hook** (`按键监听`) stays gray or yellow (`Running, waiting for remote`).
-- `koda.log` mentions `RedactedPacketDetected` or fails to log `Bound G9N9N ... -> ACL 0x...`.
-
-**Fix**:
-1. Ensure Koda was launched normally with Administrator permission (accept the UAC prompt).
-2. Press any remappable button (such as **Back** or **Volume +**) once after connecting so the remote transmits a HID report and Koda binds its ACL handle.
-3. If `koda.log` reports Bluetooth packet payload redaction, reboot Windows once after Koda's first run (`BthPortRegistry.EnsureConfigured()` enables full HCI packet logging for BthPort ETW, which takes effect cleanly on driver reload / reboot).
-4. Check that **Remote → Enable Mapping** (or Tray menu → **Button Mapping**) is toggled **On**.
+**排查步骤**：
+1. 确认已安装 [VB-CABLE](https://vb-audio.com/Cable/)。
+2. 在语音输入法（微信输入法、豆包输入法或系统录音设备）中选择 **`CABLE Output (VB-Audio Virtual Cable)`** 作为麦克风。
+3. 在 Windows 声音输出设置中，保持实际音箱或耳机为默认播放设备，不要将 `CABLE Input` 设为默认扬声器。
+4. 确认 **语音 → 无声异常自动恢复** 处于开启状态。
+5. 录制几段正常语速的语音后，查看 **语音 → 麦克风增益** 下方的建议值，按建议一键调整。
+6. 若拔插显示器、扩展坞或切换音频输出设备后出现无声，点击 **设置 → 重新检测**。
 
 ---
 
-## 5. Battery Percentage Looks Stuck
+## 3. 60 秒断麦与语间续期
 
-**Log clues**:
-- `koda.log` logs `Battery level (uncached): XX%` on connect and during periodic 10-minute idle polls or when clicking **Settings → Recheck**.
+**日志特征**：
+- 连续录音 42–57.5 秒之间，日志出现：
+  `Proactively renewing 0x011B 60s audio window (#1) at ...s (reason=SpeechPause, pause=...ms)`
+  随后出现 `postStart=1500ms` 左右的首包恢复记录。
 
-**Cause & Verification**:
-Windows caches `DEVPKEY_Bluetooth_BatteryLevel` in PnP properties for hours or days. Koda reads GATT `0x2A19` using `BluetoothCacheMode.Uncached` and holds an active Battery Service notification subscription.
-- Click **Settings → Recheck** while the remote is awake (press a button once first so its BLE radio is active) to trigger an immediate uncached battery read.
-- Note: Some JieLi firmwares quantize battery reporting in coarse steps (e.g., 5% or 10% increments) or update slowly on AAA alkaline discharge curves. Check `Battery level (uncached):` in `koda.log` to verify the live value directly returned by the remote firmware.
-
----
-
-## 6. Remote Paired but Stays Disconnected
-
-**Fix**:
-1. Press any button on the remote to wake it from BLE deep sleep, then click **Reconnect** in Koda.
-2. If the remote still fails to connect, remove `Chromecast Remote` from **Windows Settings → Bluetooth & devices**, then put the remote into pairing mode (**hold `Back` + `Home` together for ~3 seconds** until the bottom LED pulses), pair again in Windows, and click **Reconnect** in Koda.
-3. Replace AAA batteries if BLE disconnects repeatedly during voice streaming (microphone streaming draws peak current and triggers brownouts on weak cells).
+**原因说明**：
+珠海杰理 `0x011B` 固件限制单次麦克风最长只能持续 60.0 秒，且不支持续期指令；重开麦时固件内部重新初始化编解码器需要约 1.5 秒。Koda 会在 42 秒后寻找自然说话停顿执行续麦，尽量避免打断词句。长时间连续口述超过 1 分钟时，在句间略微停顿 1–2 秒效果最稳。
 
 ---
 
-## 7. Dictation Shortcut or App Compatibility
+## 4. 按键映射无响应（ETW 监听）
 
-- **WeChat Input (微信输入法)**: Default preset is `Shift+Ctrl+Win`, trigger mode **Tap to Start / Stop**. Verify the same shortcut is enabled in WeChat Input settings.
-- **Doubao Input (豆包输入法)**: Default preset is `Alt+Space`, trigger mode **Hold Shortcut While Recording**.
-- **Windows Voice Typing**: Default preset is `Win+H`, trigger mode **Tap to Start / Stop**.
-- **Custom Shortcuts**: Click the shortcut input box, hold your desired key chord (including modifier-only chords like `Ctrl+Shift+Win`), and release to record; press `Backspace` to clear.
-- **Desktop / T3 Code / IDE navigation**: Map **Up / Down** or **Left / Right** to `Custom Shortcut` (for example `Ctrl+Shift+[` / `Ctrl+Shift+]` or `Ctrl+Tab` / `Ctrl+Shift+Tab`). Bracket keys `[` and `]` are supported natively by `Win32InputSender` and `ShortcutRecorder`.
+**日志特征**：
+- 左下角 **按键监听** 圆点为灰色或黄色。
+- 日志提示蓝牙按键数据包被拦截/脱敏，或未出现 `Bound G9N9N ... -> ACL 0x...`。
+
+**排查步骤**：
+1. 确认已通过 UAC 管理员权限运行 Koda。
+2. 连接遥控器后先按一次任意普通键（如返回键或音量键），触发句柄绑定。
+3. 若首次运行日志提示 Windows 拦截（脱敏）了蓝牙按键包，重启一次蓝牙或重启电脑，使 BthPort 注册表配置生效。
+4. 确认 **遥控器 → 启用按键映射**（或托盘菜单中的开关）已打开。
+
+---
+
+## 5. 电量长期固定在 88%
+
+**日志特征**：
+- 多次重连或点击 **设置 → 重新检测** 后，`koda.log` 中每次非缓存读取均返回相同数值：
+  `Battery level (uncached): 88%`
+
+**原因与验证方式**：
+Koda 使用 `BluetoothCacheMode.Uncached` 跳过 Windows 缓存直接向遥控器读取 GATT `0x2A19` 特征值。在实测的珠海杰理 `0x011B`（`model='hid_mouse'`、`fw='0.0.1'`）遥控器上，跨多日多次非缓存读取以及 Windows 系统刷新均固定返回 `0x58`（88%）。
+
+如需区分是固件写死还是电量分档过粗，可临时换入两节快耗尽的旧 7 号电池，唤醒遥控器后点击 **设置 → 重新检测** 观察 `Battery level (uncached):` 是否下降；若仍为 `88%`，即可确认遥控器固件本身返回的是静态假值。
+
+---
+
+## 6. 蓝牙已配对但无法连接或频繁断连
+
+1. 按遥控器任意键将其从休眠唤醒，再点击 Koda 的 **重连**。
+2. 若仍无法连接，在 **Windows 设置 → 蓝牙和其他设备** 中删除 `Chromecast Remote`，同时按住遥控器 **返回 + 主页** 约 3 秒进入配对模式重新配对，再点击 **重连**。
+3. 若录音时频繁断连，通常是两节 7 号电池电量不足导致开麦瞬时压降，更换新电池即可。
+
+---
+
+## 7. 快捷键与输入法兼容
+
+- **微信输入法**：默认快捷键 `Shift+Ctrl+Win`，唤起方式选 **按一下开始、再按一下结束**。请确认微信输入法设置中开启了相同的语音输入快捷键。
+- **豆包输入法**：默认快捷键 `Alt+Space`，唤起方式选 **录音期间持续按住快捷键**。
+- **Windows 语音输入**：默认快捷键 `Win+H`，唤起方式选 **按一下开始、再按一下结束**。
+- **自定义组合键**：点击快捷键输入框，按下目标组合键后松手即可录入（支持仅修饰键组合如 `Ctrl+Shift+Win` 及方括号键如 `Ctrl+Shift+[` / `Ctrl+Shift+]`），按 `Backspace` 清空。

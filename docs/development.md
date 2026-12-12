@@ -1,40 +1,40 @@
-# Development & Release Guide
+# 开发与发布指南
 
-This guide covers building, testing, visually verifying, and packaging Koda on Windows.
-
----
-
-## 1. Prerequisites
-
-- **OS**: Windows 10 (19041+) or Windows 11 (x64)
-- **SDK**: [.NET 10 SDK](https://dotnet.microsoft.com/) (x64)
-- **Optional (local installer builds)**: [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`)
+本文档说明 Koda 在 Windows 下的本地开发、测试、无头界面自检、截图生成与打包发布流程。
 
 ---
 
-## 2. Build & Unit Tests
+## 1. 环境要求
+
+- **操作系统**：Windows 10（19041+）或 Windows 11（x64）
+- **开发工具**：[.NET 10 SDK](https://dotnet.microsoft.com/)（x64）
+- **可选（本地制作安装包）**：[Inno Setup 6](https://jrsoftware.org/isinfo.php)（`ISCC.exe`）
+
+---
+
+## 2. 构建与单元测试
 
 ```powershell
-# Build entire solution in Release mode
+# Release 构建
 dotnet build Koda.slnx -c Release
 
-# Run full xUnit test suite
+# 运行全部单元测试
 dotnet test Koda.slnx -c Release
 ```
 
-The test suite (`src/Koda.Tests`) covers:
-- `ProtocolTests.cs` — ATVV capability/start/stop/sync parsing and G9N9N HID button decoding
-- `AudioTests.cs` — IMA-ADPCM decoding, 3-tap FIR + soft limiter, `VoiceRenewalPolicy` speech-pause scheduling, `GainAdvisor` recommendations
-- `MappingAndConfigTests.cs` — `GestureEngine` single/double/long/repeat timing, `ConfigStore` atomic persistence & legacy schema migration, shortcut parsing, bilingual `KodaStrings` switching
-- `EtwAndControllerTests.cs` — BthPort ETW ACL handle binding, redaction detection, `KodaController` smart-voice orchestration
+`src/Koda.Tests` 涵盖以下测试模块：
+- `ProtocolTests.cs` — ATVV 能力协商、起停、同步帧解析及 G9N9N 按键解码
+- `AudioTests.cs` — IMA-ADPCM 解码、FIR 滤波与软限幅、`VoiceRenewalPolicy` 语间续期、`GainAdvisor` 增益建议
+- `MappingAndConfigTests.cs` — `GestureEngine` 单击/双击/长按/连发、`ConfigStore` 原子持久化、快捷键解析与双语切换
+- `EtwAndControllerTests.cs` — ETW 句柄绑定、脱敏检测与 `KodaController` 语音编排逻辑
 
 ---
 
-## 3. Headless WPF UI Self-Test
+## 3. 无头 WPF 界面自检
 
-`Koda.App` embeds an automated live WPF self-test (`--self-test-ui`) that instantiates the real `MainWindow`, `RemoteCanvasControl`, `TrayMenuWindow`, and `TrayIconManager` off-screen with null hardware stubs (no BLE/ETW/audio side effects).
+`Koda.App` 内置自动化界面自检模式（`--self-test-ui`），会在屏幕外实例化真实的 `MainWindow`、`RemoteCanvasControl`、`TrayMenuWindow` 和 `TrayIconManager`，配合空硬件桩执行真实控件交互校验（不操作真实蓝牙、ETW 或声卡）。
 
-> **Important**: `Koda.exe` carries a `requireAdministrator` UAC manifest. When running automated checks from a non-elevated terminal or CI script, invoke `Koda.dll` via `dotnet` to bypass the UAC elevation prompt:
+> 提示：`Koda.exe` 带有管理员权限清单（UAC），在非提权终端或自动化脚本中直接运行会被系统拦截。通过 `dotnet` 直接启动 `Koda.dll` 可在普通权限下执行界面自检与截图渲染：
 
 ```powershell
 $res = "$env:TEMP\koda_ui_selftest_result.txt"
@@ -45,25 +45,24 @@ $LASTEXITCODE
 Get-Content $res
 ```
 
-`--self-test-ui` asserts:
-- Zero horizontal shift on `HeaderNavPill` when `HeaderRecordingPill` toggles (in both Chinese and English)
-- Zero vertical shift / height change on `GainAdviceRow` and `SliderHoldMs` when `BtnApplyGainAdvice` toggles
-- Zero layout reflow on `ViewRemote` when the top floating `NoticeBanner` opens and dismisses
-- Live Dark/Light theme switching, resource dictionary updates, and persistence
-- Live Chinese/English switching, tab/dropdown/tray localization, and persistence
-- Button selection across all 15 G9N9N buttons, `ShortcutRecorder` multi-modifier chords, tray menu crisp text surface (no `DropShadowEffect` on text), fixed tray icon, and close-to-tray vs. clean exit lifecycle
+自检覆盖的关键断言包括：
+- 中英文状态下，`HeaderRecordingPill` 显隐不会导致顶部导航栏（`HeaderNavPill`）水平偏移
+- `BtnApplyGainAdvice` 显隐不会改变 `GainAdviceRow` 高度或移动下方滑块
+- 顶部悬浮提示条（`NoticeBanner`）弹出与关闭不会挤压下方页面内容
+- 深浅色主题切换、中英文实时切换与配置持久化
+- 全部 15 颗按键切换、组合键录入、托盘菜单无模糊阴影层、固定托盘图标及关闭最小化/退出行为
 
 ---
 
-## 4. Automated Screenshot Rendering
+## 4. 自动生成文档截图
 
-Regenerate all README screenshots (English in `docs/images/`, Simplified Chinese in `docs/images/zh/`, both Dark and Light themes):
+一键重新渲染英文（`docs/images/`）和中文（`docs/images/zh/`）的深浅色界面与托盘截图：
 
 ```powershell
 dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --render-preview docs\images
 ```
 
-To inspect recording states, top overlay notices, and gain advice buttons in a temporary folder:
+如需在临时目录中渲染录音态顶栏、顶部悬浮提示与增益建议按钮的验收截图：
 
 ```powershell
 dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --render-verify "$env:TEMP\koda_verify"
@@ -71,28 +70,28 @@ dotnet src\Koda.App\bin\Release\net10.0-windows10.0.19041.0\Koda.dll --render-ve
 
 ---
 
-## 5. Publishing & Releases
+## 5. 本地打包与 CI / Release 流程
 
-Use `scripts/publish.ps1` to produce self-contained binaries or an Inno Setup installer:
+使用 `scripts/publish.ps1` 构建本地发布产物：
 
 ```powershell
-# Self-contained single-file Release executable (output: publish\win-x64-single\Koda.exe)
+# 生成单文件 Release 可执行程序（输出到 publish\win-x64-single\Koda.exe）
 .\scripts\publish.ps1 -SingleFile -OutputDir publish\win-x64-single
 
-# Build single-file binary + Inno Setup installer locally
+# 同时生成单文件程序与 Inno Setup 安装包（需安装 Inno Setup 6）
 .\scripts\publish.ps1 -BuildInstaller
 ```
 
-### CI / GitHub Releases
+### GitHub Actions 流水线
 
-- `.github/workflows/ci.yml`: Runs `dotnet test Koda.slnx` on pushes and PRs to `main`.
-- `.github/workflows/release.yml`: Triggered by pushing a semantic version tag (e.g. `git tag v0.2.0 && git push origin v0.2.0`). Builds the self-contained single-file binary, compiles `Koda-Setup-<version>-win-x64.exe` via Inno Setup 6, generates `SHA256SUMS.txt`, and publishes a GitHub Release automatically.
+- **持续集成（`.github/workflows/ci.yml`）**：在推送到 `main` 或发起针对 `main` 的 PR 时触发，在 `windows-latest` Runner 上安装 .NET 10 SDK，依次执行 `dotnet build Koda.slnx -c Release` 和 `dotnet test Koda.slnx -c Release --no-build`。
+- **版本发布（`.github/workflows/release.yml`）**：推送 `v*` 语义化标签（如 `v0.1.0`）或手动触发 `workflow_dispatch` 时运行。自动完成构建、单元测试、单文件发布、Inno Setup 安装包编译、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
 
 ---
 
-## 6. Contribution Conventions
+## 6. 贡献约定
 
-- Keep `Koda.Core` free of Windows/WinRT/WPF dependencies so protocol, audio DSP, and gesture logic stay fast and cross-platform testable.
-- Add bilingual strings via `KodaStrings.T(zh, en)` whenever introducing or modifying UI text.
-- Run `dotnet test Koda.slnx -c Release` and `dotnet ...\Koda.dll --self-test-ui` before opening a PR.
-- Use lowercase English Conventional Commits (`feat(ui): ...`, `fix(ble): ...`, `docs(protocol): ...`).
+- `Koda.Core` 保持不引用 Windows/WinRT/WPF 依赖，保证核心协议、DSP 与手势逻辑可独立测试与复用。
+- 新增或修改用户可见文案时，同步通过 `KodaStrings.T(zh, en)` 提供中英文。
+- 提交前请通过 `dotnet test Koda.slnx -c Release` 和 `dotnet ...\Koda.dll --self-test-ui`。
+- Git 提交信息使用小写英文 Conventional Commits（如 `feat(ui): ...`、`fix(ble): ...`、`docs: ...`）。

@@ -5,7 +5,7 @@
 <h1 align="center">Koda</h1>
 
 <p align="center">
-  A low-latency Windows voice &amp; button studio built exclusively for the <strong>Google Chromecast Voice Remote (G9N9N)</strong> — including the widespread <strong>Zhuhai Jieli (<code>zhuhai_jieli</code> / <code>REV_011B</code>)</strong> aftermarket hardware.
+  A low-latency Windows voice dictation &amp; button remapping utility for the <strong>Google Chromecast Voice Remote (G9N9N)</strong>, verified on the <strong>Zhuhai Jieli (<code>zhuhai_jieli</code> / <code>REV_011B</code>)</strong> hardware variant.
 </p>
 
 <p align="center">
@@ -21,48 +21,41 @@
 
 ## Why Koda
 
-Pairing a **Chromecast with Google TV Voice Remote (`G9N9N`)** with Windows only exposes basic navigation keys over Bluetooth HID — the built-in microphone does **not** appear as a Windows audio device (it streams IMA-ADPCM over Google's proprietary BLE ATVV GATT service), and dedicated buttons like **Netflix**, **YouTube**, **Power**, and **Input** are inaccessible to standard remappers.
+When you pair a **Chromecast with Google TV Voice Remote (`G9N9N`)** with Windows, Bluetooth HID only exposes basic navigation keys. The built-in microphone does not appear as a Windows audio input device (audio streams over Google's BLE ATVV service), and buttons such as **Netflix**, **YouTube**, **Power**, and **Input** cannot be remapped through standard key mappers.
 
-Worse, many replacement G9N9N remotes sold online use a **Zhuhai Jieli Technology (珠海杰理科技)** BLE chip (`zhuhai_jieli`, `VID_18D1&PID_9450&REV_011B`) with strict firmware quirks: a ~15 ms post-HID radio wake window, a hard 60-second microphone cutoff that ignores `MIC_EXTEND`, a ~1.5 s codec restart latency, and stale Windows BLE battery caching.
+On third-party replacement G9N9N units built with a **Zhuhai Jieli** (`zhuhai_jieli`, `VID_18D1&PID_9450&REV_011B`) BLE chip, firmware quirks add extra hurdles: a short post-keypress radio wake window and a hard 60-second microphone cutoff.
 
-**Koda** is built from scratch for this exact hardware on Windows, turning your G9N9N into a fast, wireless handheld dictation microphone and customizable desktop remote.
-
----
-
-## Is This Your Remote? (Hardware & Firmware Compatibility)
-
-Koda supports **both** genuine Google G9N9N remotes and aftermarket **Zhuhai Jieli (`0x011B`)** replacements automatically. If you or your troubleshooting logs see any of the following fingerprints, Koda is engineered specifically for your device:
-
-| Signal | Value |
-|---|---|
-| Bluetooth Name | `Chromecast Remote` (`G9N9N`) |
-| Windows PnP Hardware ID | `VID_18D1&PID_9450` (aftermarket JieLi units report **`REV_011B`**) |
-| GATT Device Information (`0x180A`) | Manufacturer **`zhuhai_jieli`**, Firmware **`0.0.1`** (or genuine `Google`) |
-| ATVV Voice GATT Service | `AB5E0001-5A21-4F05-BC7D-AF01F617B664` (`ATVV 0x0100`, 16 kHz IMA-ADPCM) |
-| JieLi Vendor GATT Service | `0000AE40-0000-1000-8000-00805F9B34FB` (present on Zhuhai Jieli `0x011B` units) |
-
-See [Hardware & Protocol Reference](docs/hardware-and-protocol.md) for full GATT UUIDs, PowerShell identification commands, and confirmed firmware behaviors.
+**Koda** bridges the remote's BLE microphone directly into Windows via VB-CABLE and unlocks full remapping for every button, turning your G9N9N into a wireless handheld dictation mic and desktop shortcut remote.
 
 ---
 
-## Key Capabilities
+## Hardware Compatibility
 
-- **Low-Latency ATVV 16 kHz Voice Pipeline**
-  - Direct WinRT BLE GATT ATVV transport (`AB5E0001…`) with concurrent WASAPI playback into VB-CABLE.
-  - 3-tap causal binomial FIR de-stepping filter, adjustable digital gain (`-6 dB` to `+24 dB`) with a transparent `tanh` soft-knee peak limiter, and automatic session-based gain recommendations.
-  - **Speech-pause-aware window renewal**: works around the `0x011B` hard 60-second cutoff by waiting for a natural speech pause (42–57.5 s) before reopening the microphone instead of cutting mid-word.
-  - Physical Assistant button support (Tap-to-Talk & Hold-to-Talk) with `0x011B` delayed-tap compensation and stray `F5` suppression.
-- **Silent-Stream Self-Heal ("Volume Too Low" Defense)**
-  - Enforces unmuted 100% volume on the `CABLE Input` endpoint and audio session before every recording, rebuilding stale WASAPI clients automatically after monitor/dock audio changes.
-  - Detects stalled or pure-zero streams and transparently resets the remote microphone without closing the active dictation app.
-- **Zero-Hop 4 ms ETW Button Capture & Full Remapping**
-  - Captures raw Bluetooth HID notifications via Windows BthPort ETW (`Event 402`) flushed on a 4 ms high-resolution waitable timer so press edges hit G9N9N's ~15 ms BLE radio wake window.
-  - Pure `SmartVoice` buttons (default: **Netflix**) fire directly on the ETW thread with zero UI hop: tap once for hands-free toggle, or hold to talk and release to stop.
-  - All 14 mappable buttons support **Single Click**, **Double Click**, **Long Press**, and **Hold-Repeat**, including custom shortcuts (e.g. `Ctrl+Shift+[` / `Ctrl+Shift+]`), text snippets, URLs, media/system actions, and dictation presets (WeChat Input, Doubao Input, Windows Voice Typing, or Custom).
-  - Virtual USB/IP keyboard injection via HIDMaestro (`HIDMaestro.Core.dll`) with automatic Win32 `SendInput` fallback.
-- **Calm, Bilingual Native Interface**
-  - Live **English / 简体中文** language switching and **Dark / Light** theme switching without restart.
-  - Interactive 1:1 sculpted G9N9N hardware canvas, uncached live BLE battery polling, top floating overlay notices, and crisp system tray residency.
+| Variant | Identification | Test Status |
+|---|---|---|
+| **Zhuhai Jieli G9N9N (`0x011B`)** | BLE name `Chromecast Remote`, PnP ID `VID_18D1&PID_9450&REV_011B`, GATT Manufacturer `zhuhai_jieli`, Firmware `0.0.1`, Vendor Service `0000AE40-0000-1000-8000-00805F9B34FB` | **Tested on physical hardware** |
+| **Genuine Google G9N9N** | BLE name `Chromecast Remote`, PnP ID `VID_18D1&PID_9450`, ATVV Service `AB5E0001-5A21-4F05-BC7D-AF01F617B664` | **Not yet tested on physical hardware** (implements standard ATVV 1.0 and HID; community reports welcome) |
+
+See [Hardware & Protocol Reference](docs/hardware-and-protocol.md) (Chinese) for GATT UUID details and PowerShell identification commands.
+
+---
+
+## Features
+
+- **Low-Latency Wireless Voice Dictation**
+  - Streams 16 kHz audio from the remote microphone over BLE ATVV directly to VB-CABLE.
+  - Adjustable microphone gain (`-6 dB` to `+24 dB`) with built-in peak limiting and automatic gain recommendations based on recent recordings.
+  - Handles the `0x011B` 60-second firmware limit by renewing the microphone during natural speech pauses instead of cutting off mid-sentence.
+  - Works with both the physical **Assistant** button and any remapped voice button, supporting **Tap to Talk** (hands-free toggle) and **Hold to Talk** (release to stop).
+  - Automatically unmutes VB-CABLE and recovers from silent streams without interrupting your dictation app.
+- **Full Button Remapping**
+  - All 14 mappable buttons support **Single Click**, **Double Click**, **Long Press**, and **Hold-Repeat**.
+  - Bind custom shortcuts (including combinations such as `Ctrl+Shift+[` / `Ctrl+Shift+]`), text snippets, URLs, media/system controls, or dictation triggers.
+  - Built-in dictation presets for **WeChat Input**, **Doubao Input**, **Windows Voice Typing**, and **Custom**.
+- **Native Windows Interface**
+  - Live **English / 简体中文** language switching and **Dark / Light** theme switching.
+  - Interactive 1:1 G9N9N remote canvas showing live button presses and connection status.
+  - System tray integration with quick reconnect and mapping toggle.
 
 <p align="center">
   <img src="docs/images/voice.png" width="405" alt="Koda voice settings view" />
@@ -74,36 +67,35 @@ See [Hardware & Protocol Reference](docs/hardware-and-protocol.md) for full GATT
 ## Requirements
 
 - **OS**: Windows 10 (19041+) or Windows 11 (x64)
-- **Hardware**: Google Chromecast Voice Remote (`G9N9N`, genuine or Zhuhai Jieli `0x011B`, paired via Windows Bluetooth)
-- **Virtual Audio Cable**: [VB-CABLE](https://vb-audio.com/Cable/) (select `CABLE Output` as your dictation app's microphone)
-- **Privileges**: Administrator (required by Windows BthPort ETW real-time capture; prompted via UAC)
+- **Hardware**: Chromecast Voice Remote (`G9N9N`), paired in Windows Bluetooth settings
+- **Virtual Microphone**: [VB-CABLE](https://vb-audio.com/Cable/) (select `CABLE Output` as your dictation app's microphone)
+- **Privileges**: Administrator (required for Windows Bluetooth ETW button capture; prompted on launch)
 
 ## Download & Install
 
-Download `Koda-Setup-<version>-win-x64.exe` from [GitHub Releases](https://github.com/haroldlabadie/koda/releases) and run the installer. It installs Koda to `Program Files\Koda`, creates Start Menu (and optional Desktop) shortcuts, supports in-place upgrades, and registers a standard Windows uninstaller.
-
-> The installer bundles a self-contained single-file binary — no separate .NET Runtime is required.
+Download `Koda-Setup-<version>-win-x64.exe` from [GitHub Releases](https://github.com/haroldlabadie/koda/releases) and run the installer. Running a newer installer upgrades an existing installation in place while keeping your settings in `%APPDATA%\Koda\config.json`.
 
 ## Quick Start
 
 1. Pair your **Chromecast Remote (`G9N9N`)** in Windows Bluetooth settings (hold **Back + Home** for ~3 seconds to enter pairing mode).
-2. Install **VB-CABLE** and choose **`CABLE Output (VB-Audio Virtual Cable)`** as the microphone in your dictation software (WeChat Input, Doubao Input, Windows Voice Typing, etc.). Keep your real speakers/headphones as the Windows default playback device (do not set `CABLE Input` as default speakers).
-3. Launch **Koda** (accept the UAC prompt).
-4. Click inside any text input box in a normal app window, then press **Netflix** (or the physical **Voice** button):
-   - **Tap once**: Tap-to-talk (tap again to stop).
-   - **Hold**: Hold-to-talk (release to stop).
-5. Click any button on the left G9N9N canvas to customize Single / Double / Long Press bindings.
+2. Install **VB-CABLE** and set **`CABLE Output (VB-Audio Virtual Cable)`** as the microphone in your dictation app (WeChat Input, Doubao Input, Windows Voice Typing, etc.). Keep your real speakers or headphones as the Windows default playback device.
+3. Launch **Koda** and approve the UAC prompt.
+4. Click into any text field in a normal app window, then press **Netflix** (mapped to **Smart Voice** by default) or the physical **Assistant** button:
+   - **Tap once**: start hands-free dictation; tap again to stop.
+   - **Hold**: hold to talk; release to stop.
+5. Click any button on the left G9N9N canvas to customize Single / Double / Long Press actions. Changes are saved automatically to `%APPDATA%\Koda\config.json`.
 
 ---
 
 ## Documentation
 
-- [Documentation Index](docs/index.md)
-- [Hardware & Protocol Reference](docs/hardware-and-protocol.md) — Genuine Google vs. Zhuhai Jieli `0x011B` fingerprints, GATT map, ATVV 1.0, firmware quirks
-- [Architecture Overview](docs/architecture.md) — Audio DSP, 4 ms ETW pipeline, input injection, UI invariants
-- [Troubleshooting Guide](docs/troubleshooting.md) — UIPI focus isolation, VB-CABLE silent audio, 60 s renewal, ETW binding, battery refresh
-- [Development & Release Guide](docs/development.md) — Building, unit tests, `--self-test-ui`, screenshot generation, releases
-- [AGENTS.md](AGENTS.md) — Quick reference for AI assistants working on or troubleshooting Koda
+Documentation under `docs/` is maintained in Simplified Chinese:
+
+- [文档总目录](docs/index.md)
+- [硬件与协议参考](docs/hardware-and-protocol.md) — `zhuhai_jieli` / `REV_011B` 识别、GATT 通道、ATVV 1.0 与固件特性
+- [系统架构说明](docs/architecture.md) — 音频处理、ETW 按键监听、快捷键发送与扩展边界
+- [故障排查手册](docs/troubleshooting.md) — 管理员焦点隔离、无声排查、60 秒续麦、ETW 与电量说明
+- [开发与发布指南](docs/development.md) — 本地构建、测试、界面自检与打包发布
 
 ---
 
@@ -115,19 +107,17 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/) on Windows x64:
 # Run unit tests
 dotnet test Koda.slnx -c Release
 
-# Build a self-contained single-file Release executable
+# Build a Release executable
 .\scripts\publish.ps1 -SingleFile
 
-# Build single-file executable + Inno Setup installer locally (requires Inno Setup 6)
+# Build installer locally (requires Inno Setup 6)
 .\scripts\publish.ps1 -BuildInstaller
 ```
 
-See [Development & Release Guide](docs/development.md) for headless WPF UI self-tests (`--self-test-ui`) and GitHub Release automation.
-
 ## Third-Party Notices
 
-- Uses [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) (`HIDMaestro.Core.dll`) for virtual USB/IP keyboard injection when available; its license and third-party notices are bundled under `licenses/` in published output.
-- Uses [NAudio](https://github.com/naudio/NAudio) for WASAPI audio output and endpoint/session control.
+- [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) — optional virtual USB/IP keyboard input backend (license bundled under `licenses/`).
+- [NAudio](https://github.com/naudio/NAudio) — WASAPI audio output and endpoint/session volume control.
 
 ## License
 
