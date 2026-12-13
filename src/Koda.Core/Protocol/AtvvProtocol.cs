@@ -24,15 +24,19 @@ public static class AtvvProtocol
     public const byte OpcodeMicOpen = 0x0C;
     public const byte OpcodeMicClose = 0x0D;
     public const byte OpcodeMicExtend = 0x0E;
+    public const byte OpcodeMicOpenError = 0x0F;
+
+    public const byte MicOpenModeOnRequest = 0x00;
+    public const byte MicOpenModeCapture = 0x01;
 
     public const byte CodecAdpcm16k = 0x02;
     public const byte CodecAdpcm8k = 0x01;
 
     public static byte[] BuildGetCapabilities() => [OpcodeGetCapabilities, 0x01, 0x00, 0x00, 0x03, 0x03];
 
-    public static byte[] BuildMicOpen(ushort version = 0x0100, byte codec = CodecAdpcm16k) =>
+    public static byte[] BuildMicOpen(ushort version = 0x0100, byte codec = CodecAdpcm16k, byte mode = MicOpenModeOnRequest) =>
         version >= 0x0100
-            ? [OpcodeMicOpen, 0x00]
+            ? [OpcodeMicOpen, mode]
             : [OpcodeMicOpen, 0x00, codec];
 
     public static byte[] BuildMicClose(byte sessionId, ushort version = 0x0100) =>

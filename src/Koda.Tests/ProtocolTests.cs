@@ -148,4 +148,64 @@ public sealed class ProtocolTests
         Assert.Equal(0, acc.PendingCount);
         Assert.Equal(0, emitted);
     }
+
+    [Fact]
+    public void AtvvProtocol_BuildsMicOpenForV1ModesAndLegacy()
+    {
+        Assert.Equal([0x0C, 0x00], AtvvProtocol.BuildMicOpen(0x0100, AtvvProtocol.CodecAdpcm16k));
+        Assert.Equal([0x0C, 0x01], AtvvProtocol.BuildMicOpen(0x0100, AtvvProtocol.CodecAdpcm16k, AtvvProtocol.MicOpenModeCapture));
+        Assert.Equal([0x0C, 0x00, AtvvProtocol.CodecAdpcm16k], AtvvProtocol.BuildMicOpen(0x0004, AtvvProtocol.CodecAdpcm16k, AtvvProtocol.MicOpenModeCapture));
+    }
+
+    [Fact]
+    public void AtvvStreamGuard_SuppressesTrailingStartSearchAndTracksDeferredClose()
+    {
+        var guard = new AtvvStreamGuard();
+
+        // Trailing START_SEARCH after remote-initiated AUDIO_START is consumed once within 1000 ms
+        guard.MarkRemoteAudioStart(1_000);
+        Assert.True(guard.ShouldIgnoreStartSearch(1_500));
+        Assert.False(guard.ShouldIgnoreStartSearch(1_550));
+
+        // Expired window does not suppress later genuine START_SEARCH
+        guard.MarkRemoteAudioStart(2_000);
+        Assert.False(guard.ShouldIgnoreStartSearch(3_001));
+
+        // Explicit clear cancels suppression immediately
+        guard.MarkRemoteAudioStart(4_000);
+        guard.ClearSearchFollow();
+        Assert.False(guard.ShouldIgnoreStartSearch(4_100));
+
+        // Deferred close-on-stop returns the exact session ID once
+        guard.DeferCloseOnStop(0x07);
+        Assert.True(guard.TryTakePendingCloseOnStop(out byte pendingSid));
+        Assert.Equal((byte)0x07, pendingSid);
+        Assert.False(guard.TryTakePendingCloseOnStop(out _));
+
+        guard.DeferCloseOnStop(0x02);
+        guard.Reset();
+        Assert.False(guard.TryTakePendingCloseOnStop(out _));
+    }
+
+    [Fact]
+    public void AtvvStreamGuard_GuardsLateAudioStartAndSelectsFirmwareReopenModes()
+    {
+        var guard = new AtvvStreamGuard();
+
+        guard.MarkCancelledOpen(5_000);
+        Assert.True(guard.ShouldCloseLateAudioStart(6_400));
+        Assert.False(guard.ShouldCloseLateAudioStart(6_450));
+
+        guard.MarkCancelledOpen(7_000);
+        Assert.False(guard.ShouldCloseLateAudioStart(8_600));
+
+        guard.MarkCancelledOpen(9_000);
+        guard.ClearCancelledOpen();
+        Assert.False(guard.ShouldCloseLateAudioStart(9_100));
+
+        Assert.Equal([AtvvProtocol.MicOpenModeOnRequest], AtvvStreamGuard.GetReopenModes(is011BFirmware: true));
+        Assert.Equal(
+            [AtvvProtocol.MicOpenModeOnRequest, AtvvProtocol.MicOpenModeCapture, AtvvProtocol.MicOpenModeOnRequest],
+            AtvvStreamGuard.GetReopenModes(is011BFirmware: false));
+    }
 }
