@@ -28,36 +28,66 @@ public sealed class AudioTests
     }
 
     [Fact]
-    public void AudioProcessor_AppliesFirGainSoftLimiterAndRawMetering()
+    public void AudioProcessor_AppliesBandPassFadeInGainSoftLimiterAndRawMetering()
     {
         var processor = new AudioProcessor();
         Assert.InRange(AudioProcessor.DbToLinear(0.0), 0.99f, 1.01f);
         Assert.InRange(AudioProcessor.DbToLinear(6.0), 1.98f, 2.02f);
 
-        // Constant signal below soft-knee threshold passes 3-tap binomial FIR unchanged and scales linearly
-        short[] samples = [1000, 1000, 1000, 1000];
-        processor.Process(samples, 2.0f, out float rms, out float peak, out float rawRms, out float rawPeak);
+        // 90 Hz Butterworth HPF rejects DC offset, and 20 ms cosine fade-in eliminates sample-0 step click
+        short[] dc = new short[2400]; // 150 ms at 16 kHz
+        Array.Fill(dc, (short)3000);
+        processor.Process(dc, 1.0f, out _, out _, out _, out _);
+        Assert.Equal((short)0, dc[0]);
+        Assert.True(MaxAbs(dc.AsSpan(0, 64)) < 500, $"Expected smooth mic-open fade-in, got peak {MaxAbs(dc.AsSpan(0, 64))}");
+        Assert.InRange(Math.Abs((int)dc[^1]), 0, 5);
 
-        Assert.All(samples, s => Assert.Equal((short)2000, s));
-        Assert.True(rms > 0f);
-        Assert.InRange(peak, 2000f / 32768f - 0.001f, 2000f / 32768f + 0.001f);
-        Assert.InRange(rawPeak, 1000f / 32768f - 0.001f, 1000f / 32768f + 0.001f);
-        Assert.InRange(rawRms, 1000f / 32768f - 0.001f, 1000f / 32768f + 0.001f);
-
-        // Moderately hot signal engages soft-knee limiter smoothly instead of harsh flat clipping
+        // 1 kHz speech-band tone passes with flat unity gain after the 20 ms fade-in
         processor.Reset();
-        short[] hot = [11000, 11000, 11000];
+        short[] warmup1k = GenerateSine(1000.0, 2000, 512);
+        processor.Process(warmup1k, 2.0f, out _, out _, out _, out _);
+        short[] tone1k = GenerateSine(1000.0, 2000, 1024);
+        processor.Process(tone1k, 2.0f, out float rms, out float peak, out float rawRms, out float rawPeak);
+        double tailPeak1k = MaxAbs(tone1k.AsSpan(512));
+        Assert.InRange(tailPeak1k, 3950, 4050);
+        Assert.True(rms > 0f);
+        Assert.InRange(peak, 4000f / 32768f - 0.01f, 4000f / 32768f + 0.01f);
+        Assert.InRange(rawPeak, 2000f / 32768f - 0.01f, 2000f / 32768f + 0.01f);
+        Assert.InRange(rawRms, (2000f / MathF.Sqrt(2f)) / 32768f - 0.005f, (2000f / MathF.Sqrt(2f)) / 32768f + 0.005f);
+
+        // 3.5 kHz consonant band stays flat (~-0.18 dB), 4.0 kHz stays clean (~-0.81 dB)
+        // Measure via steady-state RMS (phase-invariant even at fs/4 = 4 kHz where sample peaks depend on phase)
+        Assert.InRange(MeasureGainDb(processor, 3500.0), -0.35, -0.05);
+        Assert.InRange(MeasureGainDb(processor, 4000.0), -1.0, -0.6);
+
+        // 4.5 kHz 4th-order Butterworth LPF strongly attenuates out-of-band BLE RF harmonic (5689 Hz: -18.1 dB) and hiss (6500 Hz: -34.6 dB)
+        Assert.InRange(MeasureGainDb(processor, 5689.0), -19.0, -17.2);
+        Assert.InRange(MeasureGainDb(processor, 6500.0), -36.0, -33.0);
+
+        // Moderately hot 1 kHz signal engages soft-knee limiter smoothly instead of harsh flat clipping
+        processor.Reset();
+        short[] hotWarmup = GenerateSine(1000.0, 11000, 512);
+        processor.Process(hotWarmup, 3.162f, out _, out _, out _, out _);
+        short[] hot = GenerateSine(1000.0, 11000, 1024);
         processor.Process(hot, 3.162f, out _, out float hotPeak, out _, out float hotRawPeak);
-        Assert.All(hot, s => Assert.InRange(s, (short)31500, (short)32760));
+        int hotTailMax = MaxAbs(hot.AsSpan(256));
+        Assert.InRange(hotTailMax, 31500, 32760);
         Assert.InRange(hotPeak, 0.96f, 0.9999f);
-        Assert.InRange(hotRawPeak, 11000f / 32768f - 0.002f, 11000f / 32768f + 0.002f);
+        Assert.InRange(hotRawPeak, 11000f / 32768f - 0.01f, 11000f / 32768f + 0.01f);
 
         // Extreme gain saturates cleanly at short.MaxValue without overflow
         processor.Reset();
-        short[] loud = [20000, 20000, 20000];
+        short[] loud = GenerateSine(1000.0, 20000, 1024);
         processor.Process(loud, 10.0f, out _, out float loudPeak);
-        Assert.All(loud, s => Assert.Equal(short.MaxValue, s));
+        Assert.Equal(short.MaxValue, MaxAbs(loud.AsSpan(512)));
         Assert.InRange(loudPeak, 0.99f, 1.0f);
+
+        // Reset clears filter memory and restarts mic-open fade-in
+        processor.Reset();
+        short[] zeros = new short[512];
+        processor.Process(zeros, 1.0f, out float zRms, out float zPeak);
+        Assert.Equal(0f, zRms);
+        Assert.Equal(0f, zPeak);
     }
 
     [Fact]
@@ -177,5 +207,68 @@ public sealed class AudioTests
         var infAdvice = advisor.Evaluate(double.PositiveInfinity);
         Assert.NotEqual(GainAdviceKind.Pending, infAdvice.Kind);
         Assert.InRange(infAdvice.EstimatedPeakPercent, 0, 100);
+    }
+
+    [Fact]
+    public void VoiceRenewalPolicy_DoesNotFalseTriggerOnLowLevel011BSpeech()
+    {
+        var policy = new VoiceRenewalPolicy();
+        policy.Reset(0);
+
+        // Establish realistic 0x011B post-bandpass noise floor (~0.0005..0.0012)
+        for (long t = 0; t < 2_000; t += 16)
+            policy.ObserveFrame(0.0008f, t);
+
+        // Soft-to-normal raw speech on 0x011B (~0.006..0.012, below legacy 0.014 floor) must NOT trigger at 42s
+        for (long t = 2_000; t <= 44_000; t += 16)
+        {
+            policy.ObserveFrame(0.0075f, t);
+            Assert.False(policy.ShouldRenew(t, out _, out _));
+        }
+
+        // Real pause (0.0008) for >= 450 ms triggers SpeechPause cleanly
+        for (long t = 44_016; t <= 44_420; t += 16)
+        {
+            policy.ObserveFrame(0.0008f, t);
+            Assert.False(policy.ShouldRenew(t, out _, out _));
+        }
+        policy.ObserveFrame(0.0008f, 44_500);
+        Assert.True(policy.ShouldRenew(44_500, out var reason, out long pauseMs));
+        Assert.Equal(RenewalTriggerReason.SpeechPause, reason);
+        Assert.True(pauseMs >= 450);
+    }
+
+    private static short[] GenerateSine(double freqHz, double amplitude, int count)
+    {
+        var samples = new short[count];
+        for (int i = 0; i < count; i++)
+            samples[i] = (short)Math.Round(amplitude * Math.Sin(2.0 * Math.PI * freqHz * i / 16_000.0));
+        return samples;
+    }
+
+    private static double MeasureGainDb(AudioProcessor processor, double freqHz)
+    {
+        processor.Reset();
+        short[] input = GenerateSine(freqHz, 4000, 1536);
+        double inRms = Rms(input.AsSpan(512));
+        processor.Process(input, 1.0f, out _, out _, out _, out _);
+        double outRms = Rms(input.AsSpan(512));
+        return 20.0 * Math.Log10(outRms / inRms);
+    }
+
+    private static double Rms(ReadOnlySpan<short> samples)
+    {
+        double sumSq = 0;
+        foreach (short s in samples)
+            sumSq += (double)s * s;
+        return Math.Sqrt(sumSq / samples.Length);
+    }
+
+    private static int MaxAbs(ReadOnlySpan<short> samples)
+    {
+        int max = 0;
+        foreach (short s in samples)
+            max = Math.Max(max, Math.Abs((int)s));
+        return max;
     }
 }

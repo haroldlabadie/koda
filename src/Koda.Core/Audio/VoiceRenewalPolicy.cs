@@ -20,12 +20,12 @@ public sealed class VoiceRenewalPolicy
     public const long SoftPauseRequiredMs = 450;
     public const long UrgentPauseRequiredMs = 260;
 
-    private const float InitialNoiseFloor = 0.008f;
-    private const float MinNoiseFloor = 0.003f;
+    private const float InitialNoiseFloor = 0.002f;
+    private const float MinNoiseFloor = 0.0003f;
     private const float MaxNoiseFloor = 0.030f;
-    private const float MinQuietThreshold = 0.014f;
+    private const float MinQuietThreshold = 0.0022f;
     private const float MaxQuietThreshold = 0.065f;
-    private const float NoiseFloorMultiplier = 2.2f;
+    private const float NoiseFloorMultiplier = 2.4f;
 
     private readonly object _gate = new();
     private bool _initialized;
