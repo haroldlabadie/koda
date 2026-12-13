@@ -96,12 +96,26 @@ jobs:
           $hashes | Out-File -FilePath "publish\release\SHA256SUMS.txt" -Encoding ascii
           Get-Content "publish\release\SHA256SUMS.txt"
 
+      - name: Resolve release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $notesFile = ".github/release-notes/${{ steps.ver.outputs.tag }}.md"
+          if (Test-Path $notesFile) {
+            "body_path=$notesFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "generate=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "body_path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "generate=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: Koda ${{ steps.ver.outputs.tag }}
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.generate }}
           prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
           files: |
             publish/release/Koda-Setup-${{ steps.ver.outputs.version }}-win-x64.exe

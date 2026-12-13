@@ -1,9 +1,9 @@
 ; Koda Windows Installer (Inno Setup 6)
 ; Build with:
-;   ISCC.exe /DAppVersion=0.1.0 /DPublishDir=..\publish\win-x64-single installer\Koda.iss
+;   ISCC.exe /DAppVersion=1.0.0 /DPublishDir=..\publish\win-x64-single installer\Koda.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "1.0.0"
 #endif
 
 #ifndef PublishDir
