@@ -404,29 +404,38 @@ public partial class App : Application
             Assert(win.LiveLevelTrack.Visibility != Visibility.Visible, "LiveLevelTrack must stay hidden while idle");
 
             // 1a. Verify Smart Voice fill and Selected border are strictly orthogonal (no overlap)
+            // and neither state alters the neutral button glyph color.
             {
                 var smartVoiceFill = (win.TryFindResource("RemoteSmartVoiceFill") as SolidColorBrush)?.Color;
                 var keyIdleFill = (win.TryFindResource("RemoteKeyFill") as SolidColorBrush)?.Color;
                 var keyIdleBorder = (win.TryFindResource("RemoteKeyBorder") as SolidColorBrush)?.Color;
                 var accentColor = (win.TryFindResource("AccentBrush") as SolidColorBrush)?.Color;
+                var keyGlyphStrong = (win.TryFindResource("RemoteKeyGlyphStrong") as SolidColorBrush)?.Color;
+                var keyGlyph = (win.TryFindResource("RemoteKeyGlyph") as SolidColorBrush)?.Color;
 
-                // Default Netflix is BOTH Smart Voice and Selected -> light red fill + red border
+                // Default Netflix is BOTH Smart Voice and Selected -> red-tinted fill + red border + neutral glyph
                 Assert((win.RemoteCanvas.BtnNetflix.Background as SolidColorBrush)?.Color == smartVoiceFill,
                     "Selected Smart Voice key (Netflix) must keep RemoteSmartVoiceFill background");
                 Assert((win.RemoteCanvas.BtnNetflix.BorderBrush as SolidColorBrush)?.Color == accentColor,
                     "Selected Smart Voice key (Netflix) must show AccentBrush border");
+                Assert((win.RemoteCanvas.NetflixLabel.Foreground as SolidColorBrush)?.Color == keyGlyphStrong,
+                    "Selected Smart Voice key (Netflix) must preserve neutral RemoteKeyGlyphStrong text color");
 
-                // Selecting Mute (non-Smart-Voice) -> Mute gets neutral fill + red border; Netflix keeps light red fill + neutral border
+                // Selecting Mute (non-Smart-Voice) -> Mute gets neutral fill + red border; Netflix keeps fill + neutral border
                 win.SelectButtonForPreview(G9N9NButton.Mute);
                 FlushDispatcher();
                 Assert((win.RemoteCanvas.BtnMute.Background as SolidColorBrush)?.Color == keyIdleFill,
                     "Selected non-Smart-Voice key (Mute) must keep neutral RemoteKeyFill background");
                 Assert((win.RemoteCanvas.BtnMute.BorderBrush as SolidColorBrush)?.Color == accentColor,
                     "Selected non-Smart-Voice key (Mute) must show AccentBrush border");
+                Assert(((win.RemoteCanvas.BtnMute.Child as System.Windows.Shapes.Path)?.Stroke as SolidColorBrush)?.Color == keyGlyph,
+                    "Selected key (Mute) must preserve neutral RemoteKeyGlyph icon color");
                 Assert((win.RemoteCanvas.BtnNetflix.Background as SolidColorBrush)?.Color == smartVoiceFill,
                     "Unselected Smart Voice key (Netflix) must show RemoteSmartVoiceFill background");
                 Assert((win.RemoteCanvas.BtnNetflix.BorderBrush as SolidColorBrush)?.Color == keyIdleBorder,
                     "Unselected Smart Voice key (Netflix) must use neutral RemoteKeyBorder (not red border)");
+                Assert((win.RemoteCanvas.NetflixLabel.Foreground as SolidColorBrush)?.Color == keyGlyphStrong,
+                    "Unselected Smart Voice key (Netflix) must preserve neutral RemoteKeyGlyphStrong text color");
 
                 // Restore default Netflix selection
                 win.SelectButtonForPreview(G9N9NButton.Netflix);

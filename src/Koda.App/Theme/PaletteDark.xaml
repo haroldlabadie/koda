@@ -49,7 +49,7 @@
     <SolidColorBrush x:Key="RemoteAssistantFill" Color="#353B48" />
     <SolidColorBrush x:Key="RemoteAssistantBorder" Color="#50586A" />
     <SolidColorBrush x:Key="RemoteAssistantGlyph" Color="#E4E8F0" />
-    <SolidColorBrush x:Key="RemoteSmartVoiceFill" Color="#4A2B27" />
+    <SolidColorBrush x:Key="RemoteSmartVoiceFill" Color="#8A3324" />
     <SolidColorBrush x:Key="RemoteRockerBg" Color="#2E333E" />
     <SolidColorBrush x:Key="RemoteRockerBorder" Color="#444C5C" />
     <SolidColorBrush x:Key="RemoteRockerSplit" Color="#1E222A" />
