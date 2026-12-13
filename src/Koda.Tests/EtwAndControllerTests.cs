@@ -550,14 +550,29 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
         Assert.False(guard.ShouldBlockF5(isUp: true, isInjected: false, now));
         Assert.True(guard.ShouldBlockF5(isUp: true, isInjected: false, now));
 
-        // Stale hold expires after 5s when voice is inactive; hard cap expires after 310s even when voice active
+        // Stale hold expires after 5s when voice is inactive
         voiceActive = false;
         guard.BeginShortcutHold("F5", isHoldToTalk: true);
         Assert.False(guard.ShouldBlockF5(isUp: false, isInjected: false, Environment.TickCount64 + 6_000));
 
+        // Long active HoldToTalk (>310s, e.g. 10-min or unlimited): stale down expires,
+        // physical F5 bleed stays blocked, yet _ownsF5 remains intact for PrepareHoldRelease + grace KeyUp
         voiceActive = true;
         guard.BeginShortcutHold("F5", isHoldToTalk: true);
-        Assert.True(guard.ShouldBlockF5(isUp: false, isInjected: false, Environment.TickCount64 + 320_000));
+        long longHoldTick = Environment.TickCount64 + 320_000;
+        Assert.True(guard.ShouldBlockF5(isUp: false, isInjected: false, longHoldTick)); // stale down blocked
+        Assert.True(guard.ShouldBlockF5(isUp: true, isInjected: false, longHoldTick));  // unrequested up blocked
+
+        guard.PrepareHoldRelease();
+        guard.CompleteShortcutReleaseAt(longHoldTick, graceMs: 500);
+        // Async USB/IP KeyUp arriving inside the 500ms grace window passes through once, then clears ownership
+        Assert.False(guard.ShouldBlockF5(isUp: true, isInjected: false, longHoldTick + 50));
+        Assert.True(guard.ShouldBlockF5(isUp: true, isInjected: false, longHoldTick + 60));
+
+        // Unconsumed grace token auto-expires once deadline passes
+        guard.BeginShortcutHold("F5", isHoldToTalk: false);
+        guard.CompleteShortcutReleaseAt(longHoldTick, graceMs: 500);
+        Assert.True(guard.ShouldBlockF5(isUp: true, isInjected: false, longHoldTick + 600));
     }
 
     [Fact]
@@ -709,6 +724,276 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public void VbCableAudioSink_StopWithStaleGenerationDoesNotKillNewPreparedSession()
+    {
+        using var sink = new VbCableAudioSink();
+        Assert.True(sink.Prepare());
+        int gen1 = sink.StreamGeneration;
+
+        Assert.True(sink.Prepare());
+        int gen2 = sink.StreamGeneration;
+        Assert.True(gen2 > gen1);
+
+        // Stale generation stop is ignored without advancing generation
+        sink.Stop(gen1);
+        Assert.Equal(gen2, sink.StreamGeneration);
+
+        // Matching generation stop succeeds and advances generation
+        sink.Stop(gen2);
+        Assert.True(sink.StreamGeneration > gen2);
+    }
+
+    [Fact]
+    public async Task G9N9NBluetoothLink_DelayedDisconnectStopDoesNotKillNewerAudioSinkGeneration()
+    {
+        using var unblockFirstStop = new ManualResetEventSlim(false);
+        var sink = new GenerationGuardedSlowStopSink(unblockFirstStop);
+        using var link = new G9N9NBluetoothLink(sink);
+
+        // Session 1 starts (gen=1), then DisconnectAsync captures gen=1 and blocks >1000ms inside Stop(1)
+        Assert.True(sink.Prepare());
+        Assert.True(sink.Start(preservePreparedBuffer: true));
+        link.SetStreamingStateForTest("Session1");
+        await link.DisconnectAsync();
+
+        // Session 2 starts on the sink (gen=2) before Session 1's detached cleanup unblocks
+        Assert.True(sink.Prepare());
+        Assert.True(sink.Start(preservePreparedBuffer: true));
+        Assert.True(sink.IsPlaying);
+        int gen2 = sink.StreamGeneration;
+
+        // Release Session 1's detached Stop(1) and wait for it to finish
+        unblockFirstStop.Set();
+        Assert.True(sink.FirstStopFinished.Wait(TimeSpan.FromSeconds(3)));
+
+        // Session 2's sink MUST remain playing and untouched
+        Assert.True(sink.IsPlaying);
+        Assert.Equal(gen2, sink.StreamGeneration);
+    }
+
+    [Fact]
+    public void EtwReceiver_UnbindTargetSuppressesDelayedHciDisconnectAndReleasesHeldButton()
+    {
+        using var receiver = new G9N9NEtwReceiver();
+        var marker = Guid.NewGuid();
+        const ulong remoteAddr = 0x112233445566UL;
+        const ushort aclConn = 0x0042;
+
+        var edges = new List<(G9N9NButton Button, bool Down)>();
+        var disconnected = new List<ulong>();
+        receiver.ButtonEvent += (_, btn, down) => edges.Add((btn, down));
+        receiver.DeviceDisconnected += a => disconnected.Add(a);
+
+        receiver.ConfigureTarget(remoteAddr, marker, new EtwFilterHints(0x0020, 0x0050, []));
+        receiver.BeginProbe(1);
+        byte[] probeAtt = new byte[23];
+        probeAtt[0] = 0x06;
+        probeAtt[1] = 0x01; probeAtt[2] = 0x00;
+        probeAtt[3] = 0xFF; probeAtt[4] = 0xFF;
+        probeAtt[5] = 0x00; probeAtt[6] = 0x28;
+        var uuidSpan = probeAtt.AsSpan(7);
+        marker.TryWriteBytes(uuidSpan, bigEndian: true, out _);
+        uuidSpan.Reverse();
+        receiver.ProcessPacket(4, BuildAclAttPacket(aclConn, probeAtt));
+        receiver.ProcessPacket(3, BuildAclAttPacket(aclConn, [0x01, 0x06, 0x01, 0x00, 0x0A]));
+        receiver.EndProbe(1);
+        Assert.True(receiver.IsBound);
+
+        // Hold Netflix, then unbind before delayed HCI disconnect arrives
+        receiver.ProcessPacket(3, BuildAclAttPacket(aclConn, [0x1B, 0x29, 0x00, 0x78, 0x00]));
+        receiver.UnbindTarget();
+        Assert.False(receiver.IsBound);
+        Assert.Equal([(G9N9NButton.Netflix, true), (G9N9NButton.Netflix, false)], edges);
+
+        // Delayed HCI 0x05 disconnect on old ACL handle must not fire DeviceDisconnected
+        receiver.ProcessPacket(2, [0x05, 0x04, 0x00, 0x42, 0x00, 0x13]);
+        Assert.Empty(disconnected);
+    }
+
+    [Fact]
+    public async Task G9N9NBluetoothLink_DisconnectWhileConnectingEmitsDisconnectedEvent()
+    {
+        var sink = new FakeAudioSink();
+        using var link = new G9N9NBluetoothLink(sink);
+
+        var events = new List<(bool Connected, string Detail)>();
+        link.ConnectionChanged += (c, d) => events.Add((c, d));
+
+        link.SetConnectingStateForTest();
+        Assert.Equal(ConnectionState.Connecting, link.ConnectionState);
+
+        await link.DisconnectAsync();
+
+        Assert.Equal(ConnectionState.Disconnected, link.ConnectionState);
+        Assert.Single(events);
+        Assert.False(events[0].Connected);
+        Assert.False(string.IsNullOrEmpty(events[0].Detail));
+    }
+
+    [Fact]
+    public void KodaController_EtwHciDisconnectIgnoresWrongAddressOrNonReadyLink()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-etwdrop-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink { IsReadyOverride = false, ConnectedAddressOverride = 0x112233445566UL };
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher);
+
+            void BindAndDrop(ulong addr, ushort conn)
+            {
+                var marker = Guid.NewGuid();
+                etw.ConfigureTarget(addr, marker, new EtwFilterHints(0x0020, 0x0050, []));
+                etw.BeginProbe(1);
+                byte[] probeAtt = new byte[23];
+                probeAtt[0] = 0x06;
+                probeAtt[1] = 0x01; probeAtt[2] = 0x00;
+                probeAtt[3] = 0xFF; probeAtt[4] = 0xFF;
+                probeAtt[5] = 0x00; probeAtt[6] = 0x28;
+                var uuidSpan = probeAtt.AsSpan(7);
+                marker.TryWriteBytes(uuidSpan, bigEndian: true, out _);
+                uuidSpan.Reverse();
+                etw.ProcessPacket(4, BuildAclAttPacket(conn, probeAtt));
+                etw.ProcessPacket(3, BuildAclAttPacket(conn, [0x01, 0x06, 0x01, 0x00, 0x0A]));
+                etw.EndProbe(1);
+                etw.ProcessPacket(2, [0x05, 0x04, 0x00, (byte)(conn & 0xFF), (byte)(conn >> 8), 0x13]);
+            }
+
+            // Link not ready (e.g. Connecting) -> stale HCI drop ignored
+            BindAndDrop(0x112233445566UL, 0x0041);
+            Assert.Equal(0, link.DisconnectCalls);
+
+            // Link ready on different address -> old address drop ignored
+            link.IsReadyOverride = true;
+            link.ConnectedAddressOverride = 0xAABBCCDDEEFFUL;
+            BindAndDrop(0x112233445566UL, 0x0042);
+            Assert.Equal(0, link.DisconnectCalls);
+
+            // Link ready on matching address -> disconnect dispatched
+            BindAndDrop(0xAABBCCDDEEFFUL, 0x0043);
+            Assert.Equal(1, link.DisconnectCalls);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_SkipStartClickDoesNotLeakF5GuardTokenAndHoldReleaseKeepsGrace()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-f5guard-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            store.Update(cfg =>
+            {
+                cfg.Voice.TriggerStyle = DictationTriggerStyle.ClickToToggle;
+                cfg.Voice.Shortcut = "F5";
+            });
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var monitor = new FakeDictationMonitor(new DictationCaptureSnapshot(true, true, true, true, true));
+
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher, monitor,
+                dictationSyncPollMs: 40, dictationInactiveStopMs: 120, dictationStopGraceMs: 100);
+
+            // Engine already active -> skipStartClick=true -> F5 guard must NOT leak a down token
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(0, injector.ClickCount);
+            Assert.True(controller.KeyGuardForTest.ShouldBlockF5(isUp: false, isInjected: false, Environment.TickCount64));
+
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+            Assert.Equal(1, injector.ClickCount);
+
+            // HoldToTalk F5 stop keeps 1 KeyUp token alive in grace window for async USB/IP delivery
+            store.Update(cfg => cfg.Voice.TriggerStyle = DictationTriggerStyle.HoldToTalk);
+            await link.StartVoiceAsync("Button:Netflix");
+            await controller.WaitForDictationQueueAsync();
+            // Simulate USB/IP F5 KeyDown delivered while active
+            Assert.False(controller.KeyGuardForTest.ShouldBlockF5(isUp: false, isInjected: false, Environment.TickCount64));
+            await link.StopVoiceAsync();
+            await controller.WaitForDictationQueueAsync();
+            // Even after StopVoiceAsync + Release() returned, 1 async KeyUp passes through during grace
+            Assert.False(controller.KeyGuardForTest.ShouldBlockF5(isUp: true, isInjected: false, Environment.TickCount64));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task KodaController_InitialEtwStartFailureSchedulesAutoRecovery()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-etwinit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigStore(Path.Combine(tempDir, "config.json"));
+            var sink = new FakeAudioSink();
+            var link = new FakeLink { IsReadyOverride = true, ConnectedAddressOverride = 0x112233445566UL };
+            using var etw = new G9N9NEtwReceiver();
+            int startCalls = 0;
+            using var recovered = new ManualResetEventSlim(false);
+            etw.StartOverrideForTest = (_, _, _) =>
+            {
+                int call = Interlocked.Increment(ref startCalls);
+                if (call == 1) return false; // initial start fails transiently
+                recovered.Set();
+                return true;
+            };
+
+            var injector = new FakeKeyInjector();
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher);
+
+            link.EmitConnectionChangedForTest(true, "Chromecast Remote");
+
+            Assert.True(recovered.Wait(TimeSpan.FromSeconds(3)), "Expected RecoverEtwAsync to retry after initial Start() failure");
+            Assert.True(Volatile.Read(ref startCalls) >= 2);
+            await Task.Delay(50);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void KodaController_AppliesConfigAndRaisesNoticeWhenDiskSaveFails()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "koda-cfgsync-" + Guid.NewGuid().ToString("N"));
+        string blockingDir = Path.Combine(tempDir, "config.json");
+        try
+        {
+            Directory.CreateDirectory(blockingDir);
+            var store = new ConfigStore(blockingDir);
+            var sink = new FakeAudioSink();
+            var link = new FakeLink();
+            using var etw = new G9N9NEtwReceiver();
+            var injector = new FakeKeyInjector();
+            var notices = new List<string>();
+            using var controller = new KodaController(store, sink, link, etw, injector, Dispatcher.CurrentDispatcher);
+            controller.NoticeRaised += msg => notices.Add(msg);
+
+            bool persisted = store.Update(cfg => cfg.Voice.AutoStopMinutes = 10);
+            Assert.False(persisted);
+            Assert.Equal(10, link.AutoStopMinutes); // in-memory service still synced!
+            Assert.Single(notices);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private sealed class HangingAudioSink(ManualResetEventSlim unblock) : IAudioSink
     {
         public bool IsPlaying => true;
@@ -720,6 +1005,66 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
         public void Stop() => unblock.Wait(TimeSpan.FromSeconds(10));
         public AudioHealthState ProbeHealth(out string detail) { detail = "ok"; return AudioHealthState.Ready; }
         public void Dispose() { }
+    }
+
+    private sealed class GenerationGuardedSlowStopSink(ManualResetEventSlim unblockFirstStop) : IAudioSink
+    {
+        private readonly object _lock = new();
+        private int _gen;
+        private bool _playing;
+        private int _stopCalls;
+        public ManualResetEventSlim FirstStopFinished { get; } = new(false);
+
+        public bool IsPlaying { get { lock (_lock) return _playing; } }
+        public int StreamGeneration { get { lock (_lock) return _gen; } }
+
+        public bool Prepare()
+        {
+            lock (_lock)
+            {
+                _gen++;
+                return true;
+            }
+        }
+
+        public bool Start(bool preservePreparedBuffer = false)
+        {
+            lock (_lock)
+            {
+                if (!preservePreparedBuffer) _gen++;
+                _playing = true;
+                return true;
+            }
+        }
+
+        public void WriteSamples(ReadOnlySpan<short> samples) { }
+        public Task DrainAsync(int maxTimeoutMs = 200, CancellationToken ct = default) => Task.CompletedTask;
+        public void Stop() => Stop(StreamGeneration);
+
+        public void Stop(int expectedGeneration)
+        {
+            bool isFirst = Interlocked.Increment(ref _stopCalls) == 1;
+            if (isFirst)
+            {
+                unblockFirstStop.Wait(TimeSpan.FromSeconds(5));
+            }
+            try
+            {
+                lock (_lock)
+                {
+                    if (_gen != expectedGeneration) return;
+                    _gen++;
+                    _playing = false;
+                }
+            }
+            finally
+            {
+                if (isFirst) FirstStopFinished.Set();
+            }
+        }
+
+        public AudioHealthState ProbeHealth(out string detail) { detail = "ok"; return AudioHealthState.Ready; }
+        public void Dispose() => FirstStopFinished.Dispose();
     }
 
     private sealed class ThrowingAudioSink : IAudioSink
@@ -822,13 +1167,15 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
     {
         public int StartCalls { get; private set; }
         public int StopCalls { get; private set; }
+        public int DisconnectCalls { get; private set; }
         public bool IsReadyOverride { get; set; } = true;
+        public ulong ConnectedAddressOverride { get; set; } = 0x112233445566UL;
         public bool IsConnected => IsReadyOverride;
         public bool IsReady => IsReadyOverride;
         public ConnectionState ConnectionState => IsReadyOverride ? ConnectionState.Connected : ConnectionState.Disconnected;
         public string ConnectionDetail => "Chromecast Remote";
         public VoicePhase Phase { get; private set; } = VoicePhase.Idle;
-        public ulong ConnectedAddress => 0x112233445566UL;
+        public ulong ConnectedAddress => ConnectedAddressOverride;
         public string ConnectedName => "Chromecast Remote";
         public ushort? ProductVersion => 0x011B;
         public string? FirmwareRevision => "26.6";
@@ -851,6 +1198,9 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
 
         public void SetPhaseForTest(VoicePhase phase) => Phase = phase;
 
+        public void EmitConnectionChangedForTest(bool connected, string detail) =>
+            ConnectionChanged?.Invoke(connected, detail);
+
         public void EmitLateEventsForTest()
         {
             ConnectionChanged?.Invoke(false, "disconnected");
@@ -865,7 +1215,7 @@ public sealed class EtwAndControllerTests(ITestOutputHelper output)
         public Task<IReadOnlyList<DiscoveredRemote>> FindPairedRemotesAsync(CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<DiscoveredRemote>>([]);
         public Task<bool> ConnectAsync(ulong bluetoothAddress, CancellationToken ct = default) => Task.FromResult(true);
-        public Task DisconnectAsync() => Task.CompletedTask;
+        public Task DisconnectAsync() { DisconnectCalls++; return Task.CompletedTask; }
         public Task ProbeGattMarkerAsync(Guid marker, CancellationToken ct = default) => Task.CompletedTask;
 
         public Task<bool> StartVoiceAsync(string triggerSource = "Host")

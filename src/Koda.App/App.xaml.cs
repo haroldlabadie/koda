@@ -587,6 +587,24 @@ public partial class App : Application
             FlushDispatcher();
             Assert(string.IsNullOrEmpty(ctrl.Config.Voice.Shortcut), $"Backspace should clear Voice.Shortcut, got '{ctrl.Config.Voice.Shortcut}'");
 
+            // Verify newly supported NumPad5 shortcut commits cleanly, and unsupported BrowserHome is rejected with notice
+            win.BoxDictationShortcut.RaiseEvent(new System.Windows.Input.KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(win)!, 0, Key.NumPad5)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            });
+            FlushDispatcher();
+            Assert(ctrl.Config.Voice.Shortcut == "NumPad5" && win.BoxDictationShortcut.Text == "NumPad5",
+                $"NumPad5 should commit and persist, got config='{ctrl.Config.Voice.Shortcut}', box='{win.BoxDictationShortcut.Text}'");
+
+            win.BoxDictationShortcut.RaiseEvent(new System.Windows.Input.KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(win)!, 0, Key.BrowserHome)
+            {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            });
+            FlushDispatcher();
+            Assert(ctrl.Config.Voice.Shortcut == "NumPad5" && win.BoxDictationShortcut.Text == "NumPad5",
+                $"Unsupported BrowserHome must not overwrite saved shortcut, got config='{ctrl.Config.Voice.Shortcut}', box='{win.BoxDictationShortcut.Text}'");
+            Assert(win.NoticeBanner.Visibility == Visibility.Visible, "Rejecting unsupported shortcut must display a notice banner");
+
             // Test sequential Ctrl -> Shift -> Win -> release commits "Ctrl+Shift+Win" (not truncated at Ctrl+Shift)
             var rec = new ShortcutRecorder();
             Assert(rec.OnKeyDown(Key.LeftCtrl, Key.None, ModifierKeys.None, out var p1, out var c1) && p1 == "Ctrl" && c1 == null, "Step 1 Ctrl preview failed");

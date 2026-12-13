@@ -433,4 +433,79 @@ public sealed class MappingAndConfigTests
         Assert.Contains("<Arguments>--minimized</Arguments>", xml);
         Assert.Contains("<RunLevel>HighestAvailable</RunLevel>", xml);
     }
+
+    [Fact]
+    public void ConfigStore_UpdateStillNotifiesSavedAndRaisesSaveFailedWhenDiskWriteFails()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"koda-savefail-{Guid.NewGuid():N}");
+        string blockingDirPath = Path.Combine(tempDir, "config.json");
+        try
+        {
+            // Creating a directory at the exact target file path deterministically causes File.Move(..., overwrite: true) to fail.
+            Directory.CreateDirectory(blockingDirPath);
+            var store = new ConfigStore(blockingDirPath);
+
+            int savedCount = 0;
+            var saveErrors = new List<string>();
+            store.Saved += () => savedCount++;
+            store.SaveFailed += err => saveErrors.Add(err);
+
+            bool persisted = store.Update(cfg => cfg.Voice.GainDb = 14);
+            Assert.False(persisted);
+            Assert.Equal(14, store.Current.Voice.GainDb);
+            Assert.Equal(1, savedCount);
+            Assert.Single(saveErrors);
+            Assert.False(string.IsNullOrWhiteSpace(saveErrors[0]));
+
+            // In-memory-only update (save: false) notifies Saved without raising SaveFailed
+            bool inMemResult = store.Update(cfg => cfg.Voice.GainDb = 16, save: false);
+            Assert.True(inMemResult);
+            Assert.Equal(2, savedCount);
+            Assert.Single(saveErrors);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(Key.NumPad0, ModifierKeys.None, "NumPad0", Win32InputSender.VK_NUMPAD0)]
+    [InlineData(Key.NumPad5, ModifierKeys.Control, "Ctrl+NumPad5", (ushort)(Win32InputSender.VK_NUMPAD0 + 5))]
+    [InlineData(Key.NumPad9, ModifierKeys.None, "NumPad9", (ushort)(Win32InputSender.VK_NUMPAD0 + 9))]
+    [InlineData(Key.Multiply, ModifierKeys.None, "NumPadMultiply", Win32InputSender.VK_MULTIPLY)]
+    [InlineData(Key.Add, ModifierKeys.None, "NumPadAdd", Win32InputSender.VK_ADD)]
+    [InlineData(Key.Subtract, ModifierKeys.None, "NumPadSubtract", Win32InputSender.VK_SUBTRACT)]
+    [InlineData(Key.Decimal, ModifierKeys.None, "NumPadDecimal", Win32InputSender.VK_DECIMAL)]
+    [InlineData(Key.Divide, ModifierKeys.None, "NumPadDivide", Win32InputSender.VK_DIVIDE)]
+    [InlineData(Key.Capital, ModifierKeys.None, "CapsLock", Win32InputSender.VK_CAPITAL)]
+    [InlineData(Key.Snapshot, ModifierKeys.None, "PrintScreen", Win32InputSender.VK_SNAPSHOT)]
+    [InlineData(Key.Scroll, ModifierKeys.None, "ScrollLock", Win32InputSender.VK_SCROLL)]
+    [InlineData(Key.Pause, ModifierKeys.None, "Pause", Win32InputSender.VK_PAUSE)]
+    [InlineData(Key.NumLock, ModifierKeys.None, "NumLock", Win32InputSender.VK_NUMLOCK)]
+    public void ShortcutRecorder_NumPadAndSystemKeysRoundTripWin32AndUsbEncoders(
+        Key key, ModifierKeys mods, string expectedText, ushort expectedVk)
+    {
+        var rec = new ShortcutRecorder();
+        Assert.True(rec.OnKeyDown(key, Key.None, mods, out _, out string? committed));
+        Assert.Equal(expectedText, committed);
+
+        Assert.True(Win32InputSender.TryParseShortcut(committed!, out var parsedMods, out ushort mainKey));
+        Assert.Equal(expectedVk, mainKey);
+        if (mods.HasFlag(ModifierKeys.Control))
+            Assert.Contains(Win32InputSender.VK_LCONTROL, parsedMods);
+
+        Assert.True(UsbKeyboardInjector.TryEncodeUsbShortcut(committed!, out byte usbMods, out byte usbKey));
+        Assert.NotEqual((byte)0, usbKey);
+        if (mods.HasFlag(ModifierKeys.Control))
+            Assert.Equal((byte)0x01, usbMods);
+    }
+
+    [Fact]
+    public void ShortcutParser_RejectsUnmappedBrowserAndMediaKeys()
+    {
+        Assert.False(Win32InputSender.TryParseShortcut("BrowserHome", out _, out _));
+        Assert.False(Win32InputSender.TryParseShortcut("Ctrl+LaunchMail", out _, out _));
+        Assert.False(UsbKeyboardInjector.TryEncodeUsbShortcut("BrowserHome", out _, out _));
+    }
 }
