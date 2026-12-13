@@ -733,26 +733,62 @@ public partial class MainWindow : Window
         _controller.IsMappingPausedForCapture = false;
         if (sender == BoxDictationShortcut)
         {
-            using (SuppressUiEvents())
-            {
-                BoxDictationShortcut.Text = _controller.Config.Voice.Shortcut ?? string.Empty;
-            }
+            RestoreSavedShortcutText(BoxDictationShortcut, persistDictation: true);
         }
         else if (sender is TextBox tb && Equals(tb.Tag, "shortcut"))
         {
+            RestoreSavedShortcutText(tb, persistDictation: false);
+        }
+    }
+
+    private void RestoreSavedShortcutText(TextBox box, bool persistDictation)
+    {
+        string saved;
+        if (persistDictation)
+        {
+            saved = _controller.Config.Voice.Shortcut ?? string.Empty;
+        }
+        else
+        {
             var binding = _controller.ConfigStore.ReadBinding(RemoteCanvas.SelectedButton);
-            string saved = tb == ParamSingle
+            saved = box == ParamSingle
                 ? binding.SingleClick.Shortcut ?? string.Empty
-                : tb == ParamDouble
+                : box == ParamDouble
                     ? binding.DoubleClick.Shortcut ?? string.Empty
-                    : tb == ParamLong
+                    : box == ParamLong
                         ? binding.LongPress.Shortcut ?? string.Empty
                         : string.Empty;
-            using (SuppressUiEvents())
-            {
-                tb.Text = saved;
-            }
         }
+
+        using (SuppressUiEvents())
+        {
+            box.Text = saved;
+            box.CaretIndex = saved.Length;
+        }
+    }
+
+    private bool TryAcceptCapturedShortcut(TextBox box, string committed, bool persistDictation)
+    {
+        if (!Win32InputSender.TryParseShortcut(committed, out _, out _))
+        {
+            RestoreSavedShortcutText(box, persistDictation);
+            ShowNotice(KodaStrings.T(
+                $"暂不支持录制按键“{committed}”，请改用其他快捷键",
+                $"Key \"{committed}\" is not supported for shortcuts. Choose another key."));
+            return false;
+        }
+
+        using (SuppressUiEvents())
+        {
+            box.Text = committed;
+            box.CaretIndex = committed.Length;
+        }
+
+        if (persistDictation)
+            _controller.ConfigStore.Update(c => c.Voice.Shortcut = committed);
+        else
+            SaveCurrentButtonBinding(updateParamVisibility: false, changedParamBox: box);
+        return true;
     }
 
     private void OnShortcutBoxPreviewKeyDown(object sender, KeyEventArgs e)
@@ -810,13 +846,7 @@ public partial class MainWindow : Window
         {
             if (committed != null)
             {
-                using (SuppressUiEvents())
-                {
-                    box.Text = committed;
-                    box.CaretIndex = committed.Length;
-                }
-                if (persistDictation) _controller.ConfigStore.Update(c => c.Voice.Shortcut = committed);
-                else SaveCurrentButtonBinding(updateParamVisibility: false, changedParamBox: box);
+                TryAcceptCapturedShortcut(box, committed, persistDictation);
             }
             else if (preview != null)
             {
@@ -835,17 +865,7 @@ public partial class MainWindow : Window
     {
         if (_shortcutRecorder.OnKeyUp(e.Key, e.SystemKey, out string? committed, imeProcessedKey: e.ImeProcessedKey) && committed != null)
         {
-            using (SuppressUiEvents())
-            {
-                box.Text = committed;
-                box.CaretIndex = committed.Length;
-            }
-
-            if (persistDictation)
-                _controller.ConfigStore.Update(c => c.Voice.Shortcut = committed);
-            else
-                SaveCurrentButtonBinding(updateParamVisibility: false, changedParamBox: box);
-
+            TryAcceptCapturedShortcut(box, committed, persistDictation);
             e.Handled = true;
         }
     }

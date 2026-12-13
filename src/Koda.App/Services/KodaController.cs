@@ -115,6 +115,7 @@ public sealed class KodaController : IDisposable
     public bool IsEtwRunning => _etw.IsRunning;
     public bool IsEtwBound => _etw.IsBound;
     public bool IsUsbKeyboardReady => (_keyInjector as UsbKeyboardInjector)?.IsUsbBackendActive ?? true;
+    internal VoiceKeyGuard KeyGuardForTest => _keyGuard;
     public AudioHealthState AudioHealth => _audioHealth.State;
     public string AudioHealthDetail => _audioHealth.Detail;
     public VoiceSessionTelemetry? LastTelemetry { get { lock (_telemetryLock) return _lastTelemetry; } }
@@ -192,6 +193,15 @@ public sealed class KodaController : IDisposable
         }
 
         _configStore.Saved += ApplyConfigToServices;
+        _configStore.SaveFailed += OnConfigSaveFailed;
+    }
+
+    private void OnConfigSaveFailed(string error)
+    {
+        if (IsDisposed) return;
+        NoticeRaised?.Invoke(KodaStrings.T(
+            $"配置已生效但未能写入磁盘：{error}",
+            $"Settings applied in memory, but failed to save to disk: {error}"));
     }
 
     private void OnLinkAudioLevelChanged(float lvl)
@@ -211,9 +221,11 @@ public sealed class KodaController : IDisposable
         StateChanged?.Invoke();
     }
 
-    private void OnEtwDeviceDisconnected(ulong _)
+    private void OnEtwDeviceDisconnected(ulong address)
     {
-        if (IsDisposed) return;
+        if (IsDisposed || address == 0) return;
+        if (!_link.IsReady || _link.ConnectedAddress != address)
+            return;
         FireAndForget(_link.DisconnectAsync(), "DisconnectOnEtwHciDrop");
     }
 
@@ -653,9 +665,15 @@ public sealed class KodaController : IDisposable
             {
                 FireAndForget(ProbeEtwAsync(marker, _reconnectCts?.Token ?? CancellationToken.None), "ProbeEtwOnConnect");
             }
+            else
+            {
+                KodaLog.Warn("Controller", $"Initial ETW start failed for 0x{addr:X12}; scheduling auto-recovery");
+                FireAndForget(RecoverEtwAsync("InitialStartFailed"), "RecoverEtwOnConnect");
+            }
         }
         else
         {
+            _etw.UnbindTarget();
             ResetGestureAndFastState();
             ReleaseDictationIfHeld();
         }
@@ -730,18 +748,25 @@ public sealed class KodaController : IDisposable
 
                     if (isHoldStyle)
                     {
+                        bool useHoldGuard = IsUsbKeyboardReady;
                         lock (_dictationLock)
                         {
                             if (IsDisposed || !ReferenceEquals(_activeDictation, session)) return;
                             session.StartDispatched = true;
-                            session.GuardBegun = true;
+                            session.GuardBegun = useHoldGuard;
                         }
 
-                        _keyGuard.BeginShortcutHold(shortcut, isHoldToTalk: true);
+                        if (useHoldGuard)
+                            _keyGuard.BeginShortcutHold(shortcut, isHoldToTalk: true);
                         bool kodaForegroundForImeHold = engine is DictationEngine.WeChatInput or DictationEngine.DoubaoInput
                             && SafeIsOwnProcessForeground();
                         if (kodaForegroundForImeHold) NotifyKodaForegroundUipi(engine);
-                        _keyInjector.SendDown(shortcut);
+                        bool sentDown = _keyInjector.SendDown(shortcut);
+                        if (useHoldGuard && (!sentDown || !IsUsbKeyboardReady))
+                        {
+                            _keyGuard.EndShortcutHold();
+                            lock (_dictationLock) session.GuardBegun = false;
+                        }
                         return;
                     }
 
@@ -752,19 +777,22 @@ public sealed class KodaController : IDisposable
                     }
 
                     bool skipStartClick = false;
+                    bool useClickGuard = false;
                     lock (_dictationLock)
                     {
                         if (IsDisposed || !ReferenceEquals(_activeDictation, session)) return;
                         session.StartDispatched = true;
-                        session.GuardBegun = true;
                         if (snap.Supported && snap.EngineActiveAny)
                         {
                             skipStartClick = true;
                             session.SawEngineActive = true;
                         }
+                        else
+                        {
+                            useClickGuard = IsUsbKeyboardReady;
+                            session.GuardBegun = useClickGuard;
+                        }
                     }
-
-                    _keyGuard.BeginShortcutHold(shortcut, isHoldToTalk: false);
 
                     if (skipStartClick)
                     {
@@ -772,10 +800,20 @@ public sealed class KodaController : IDisposable
                     }
                     else
                     {
+                        if (useClickGuard)
+                            _keyGuard.BeginShortcutHold(shortcut, isHoldToTalk: false);
                         bool kodaForegroundForIme = engine is DictationEngine.WeChatInput or DictationEngine.DoubaoInput
                             && SafeIsOwnProcessForeground();
                         if (kodaForegroundForIme) NotifyKodaForegroundUipi(engine);
-                        _keyInjector.SendClick(shortcut);
+                        bool sentClick = _keyInjector.SendClick(shortcut);
+                        if (useClickGuard)
+                        {
+                            if (sentClick && IsUsbKeyboardReady)
+                                _keyGuard.CompleteShortcutRelease();
+                            else
+                                _keyGuard.EndShortcutHold();
+                            lock (_dictationLock) session.GuardBegun = false;
+                        }
                     }
 
                     StartDictationSyncTimer(session);
@@ -834,14 +872,17 @@ public sealed class KodaController : IDisposable
                     sawEngineActive = session.SawEngineActive;
                 }
 
+                bool useReleaseGrace = false;
                 try
                 {
                     if (startDispatched && !string.IsNullOrEmpty(session.Shortcut))
                     {
                         if (session.Style == DictationTriggerStyle.HoldToTalk)
                         {
-                            _keyGuard.PrepareHoldRelease();
-                            _keyInjector.Release();
+                            if (guardBegun && IsUsbKeyboardReady)
+                                _keyGuard.PrepareHoldRelease();
+                            bool released = _keyInjector.Release();
+                            useReleaseGrace = guardBegun && released && IsUsbKeyboardReady;
                         }
                         else if (!suppressStop)
                         {
@@ -860,9 +901,14 @@ public sealed class KodaController : IDisposable
 
                             if (shouldSendStop)
                             {
-                                _keyGuard.BeginShortcutHold(session.Shortcut, isHoldToTalk: false);
-                                guardBegun = true;
-                                _keyInjector.SendClick(session.Shortcut);
+                                bool useStopGuard = IsUsbKeyboardReady;
+                                if (useStopGuard)
+                                {
+                                    _keyGuard.BeginShortcutHold(session.Shortcut, isHoldToTalk: false);
+                                    guardBegun = true;
+                                }
+                                bool sentStop = _keyInjector.SendClick(session.Shortcut);
+                                useReleaseGrace = useStopGuard && sentStop && IsUsbKeyboardReady;
                             }
                         }
                     }
@@ -874,7 +920,12 @@ public sealed class KodaController : IDisposable
                 finally
                 {
                     if (guardBegun)
-                        _keyGuard.EndShortcutHold();
+                    {
+                        if (useReleaseGrace)
+                            _keyGuard.CompleteShortcutRelease();
+                        else
+                            _keyGuard.EndShortcutHold();
+                    }
                 }
             }, TaskScheduler.Default);
             pending = _dictationQueue;
@@ -1224,8 +1275,13 @@ public sealed class KodaController : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
+        // 0. Unhook the global WH_KEYBOARD_LL keyboard hook BEFORE any blocking waits or
+        //    injected key releases on the UI thread, so shutdown cannot stall system input.
+        _keyGuard.Dispose();
+
         // 1. Unsubscribe all event sources and stop external input/watcher callbacks first
         _configStore.Saved -= ApplyConfigToServices;
+        _configStore.SaveFailed -= OnConfigSaveFailed;
         if (_bleWatcher != null)
         {
             _bleWatcher.DeviceOsConnected -= OnBleWatcherDeviceOnline;
@@ -1254,12 +1310,11 @@ public sealed class KodaController : IDisposable
         try { _connectionLoopTask?.Wait(500); } catch { }
         _connectionLoopTask = null;
 
-        // 3. Reset gesture timers and drain dictation queue before disposing key injector and guard
+        // 3. Reset gesture timers and drain dictation queue before disposing key injector and link
         ResetGestureAndFastState();
         try { ReleaseDictationIfHeld().Wait(1500); } catch { }
         Win32InputSender.ReleaseAllHeldKeys();
 
-        _keyGuard.Dispose();
         _link.Dispose();
         _keyInjector.Dispose();
         _audioSink.Dispose();
