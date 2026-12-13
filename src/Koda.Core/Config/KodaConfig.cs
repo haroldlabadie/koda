@@ -137,6 +137,7 @@ public sealed class ConfigStore
     public string FilePath { get; }
     public KodaConfig Current { get; private set; }
     public event Action? Saved;
+    public event Action<string>? SaveFailed;
 
     public ConfigStore(string? customPath = null)
     {
@@ -204,32 +205,42 @@ public sealed class ConfigStore
     public bool Save()
     {
         bool saved;
+        string? error;
         lock (_lock)
         {
-            saved = SaveLocked();
+            saved = SaveLocked(out error);
         }
 
         if (saved)
             RaiseSaved();
+        else if (error != null)
+            RaiseSaveFailed(error);
         return saved;
     }
 
-    public void Update(Action<KodaConfig> mutate, bool save = true)
+    public bool Update(Action<KodaConfig> mutate, bool save = true)
     {
-        bool saved = false;
+        bool saved = true;
+        string? error = null;
         lock (_lock)
         {
             mutate(Current);
             EnsureBindingsNormalized(Current);
             if (save)
-                saved = SaveLocked();
+                saved = SaveLocked(out error);
         }
-        if (saved)
-            RaiseSaved();
+
+        // Current is already mutated in memory; always notify subscribers so live
+        // services and UI stay synchronized even if disk persistence fails.
+        RaiseSaved();
+        if (save && !saved)
+            RaiseSaveFailed(error ?? "Unknown error");
+        return saved;
     }
 
-    private bool SaveLocked()
+    private bool SaveLocked(out string? error)
     {
+        error = null;
         string? tmp = null;
         try
         {
@@ -252,6 +263,7 @@ public sealed class ConfigStore
         }
         catch (Exception ex)
         {
+            error = ex.Message;
             KodaLog.Error("ConfigStore", "Failed to save config", ex);
             return false;
         }
@@ -282,6 +294,17 @@ public sealed class ConfigStore
         {
             try { handler(); }
             catch (Exception ex) { KodaLog.Warn("ConfigStore", $"Saved subscriber error: {ex.Message}"); }
+        }
+    }
+
+    private void RaiseSaveFailed(string error)
+    {
+        var handlers = SaveFailed;
+        if (handlers is null) return;
+        foreach (Action<string> handler in handlers.GetInvocationList())
+        {
+            try { handler(error); }
+            catch (Exception ex) { KodaLog.Warn("ConfigStore", $"SaveFailed subscriber error: {ex.Message}"); }
         }
     }
 

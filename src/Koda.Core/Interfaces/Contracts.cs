@@ -20,11 +20,13 @@ public enum AudioHealthState
 public interface IAudioSink : IDisposable
 {
     bool IsPlaying { get; }
+    int StreamGeneration => 0;
     bool Prepare();
     bool Start(bool preservePreparedBuffer = false);
     void WriteSamples(ReadOnlySpan<short> samples);
     Task DrainAsync(int maxTimeoutMs = 200, CancellationToken ct = default);
     void Stop();
+    void Stop(int expectedGeneration) => Stop();
     AudioHealthState ProbeHealth(out string detail);
 }
 
