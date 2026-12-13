@@ -2,6 +2,7 @@ using System.Diagnostics;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
+using Koda.Core.Audio;
 using Koda.Core.Diagnostics;
 using Koda.Core.Interfaces;
 using Koda.Windows.Timing;
@@ -11,42 +12,45 @@ namespace Koda.Windows.Audio;
 internal sealed class PreRollWaveProvider : IWaveProvider
 {
     private readonly BufferedWaveProvider _inner;
-    private readonly int _preRollBytes;
-    private readonly object _gate = new();
-    private bool _released;
+    private readonly AudioLeadInGate _gate;
+    private readonly Action<LeadInReleaseReason, long, int>? _onReleased;
 
-    public PreRollWaveProvider(BufferedWaveProvider inner, int preRollBytes)
+    public PreRollWaveProvider(
+        BufferedWaveProvider inner,
+        AudioLeadInGate gate,
+        Action<LeadInReleaseReason, long, int>? onReleased = null)
     {
         _inner = inner;
-        _preRollBytes = Math.Max(0, preRollBytes);
-        _released = _preRollBytes == 0;
+        _gate = gate;
+        _onReleased = onReleased;
     }
 
     public WaveFormat WaveFormat => _inner.WaveFormat;
     public int BufferedBytes => _inner.BufferedBytes;
+    public bool IsWaitingForListener => _gate.IsWaitingForListener;
+
+    public void NotifyAudioBuffered(long nowMs) => _gate.NotifyAudioBuffered(nowMs);
+    public void SetCaptureListenerActive(bool active) => _gate.SetCaptureListenerActive(active);
+    public void DisableListenerHold() => _gate.DisableListenerHold();
 
     public void ReleasePreRoll()
     {
-        lock (_gate) _released = true;
+        _gate.Release(Environment.TickCount64);
     }
 
-    public void Reset()
+    public void Reset(long nowMs, bool holdForListener = true, bool listenerAlreadyActive = false)
     {
-        lock (_gate)
-        {
-            _inner.ClearBuffer();
-            _released = _preRollBytes == 0;
-        }
+        _gate.Reset(nowMs, holdForListener, listenerAlreadyActive);
+        _inner.ClearBuffer();
     }
 
     public int Read(byte[] buffer, int offset, int count)
     {
-        bool allow;
-        lock (_gate)
+        int buffered = _inner.BufferedBytes;
+        bool allow = _gate.ShouldAllowPlayback(buffered, Environment.TickCount64, out var reason, out long waitedMs);
+        if (reason != LeadInReleaseReason.None)
         {
-            if (!_released && _inner.BufferedBytes >= _preRollBytes)
-                _released = true;
-            allow = _released;
+            _onReleased?.Invoke(reason, waitedMs, buffered);
         }
 
         if (!allow)
@@ -61,13 +65,19 @@ internal sealed class PreRollWaveProvider : IWaveProvider
 /// <summary>
 /// Dedicated VB-CABLE WASAPI audio sink for 16 kHz 16-bit mono voice injection.
 /// Keeps both CABLE Input (render), CABLE Output (capture), and Koda's own audio session
-/// unmuted at 100% volume to prevent intermittent silent/low-volume capture failures.
-/// All COM / WASAPI teardown and volume-guard calls run outside <c>_lock</c> to avoid
+/// unmuted at 100% volume to prevent intermittent silent/low-volume capture failures,
+/// and coordinates capture-listener-aware lead-in buffering so opening syllables are not
+/// clipped while an external dictation app opens CABLE Output.
+/// All COM / WASAPI teardown and guard calls run outside <c>_lock</c> to avoid
 /// Core Audio lock-order deadlocks and ThreadPool exhaustion.
 /// </summary>
 public sealed class VbCableAudioSink : IAudioSink
 {
-    private const int PreRollBytes = 1024; // 32 ms @ 16 kHz 16-bit mono
+    private const int PreRollBytes = AudioLeadInGate.DefaultMinPreRollBytes;
+    private const int LeadInMaxWaitMs = AudioLeadInGate.DefaultMaxWaitMs;
+    private const int LeadInPollIntervalMs = 25;
+    private const int BufferDurationMs = 3000;
+    private const int BytesPerSecond = 16000 * 2;
     private const int DrainPollMs = 4;
     private const int DrainTailMs = 16;
     private const int MaxRecoveryAttempts = 2;
@@ -84,11 +94,14 @@ public sealed class VbCableAudioSink : IAudioSink
     private bool _preparedBufferClaimed;
     private byte[] _scratch = new byte[4096];
     private volatile string? _cachedInputId;
+    private volatile string? _cachedOutputId;
     private volatile string? _activeDeviceId;
     private MMDeviceEnumerator? _notifyEnum;
     private EndpointClient? _notifyClient;
     private Timer? _volumeGuardTimer;
     private int _volumeGuardInFlight;
+    private Timer? _leadInPollTimer;
+    private int _leadInPollInFlight;
     private int _streamGen;
     private int _ownerGen;
     private volatile bool _stopRequested;
@@ -107,6 +120,27 @@ public sealed class VbCableAudioSink : IAudioSink
         get { lock (_lock) return _ownerGen; }
     }
 
+    public int BufferedDurationMs
+    {
+        get
+        {
+            lock (_lock)
+            {
+                int bytes = _preRoll?.BufferedBytes ?? _buffer?.BufferedBytes ?? 0;
+                return bytes > 0 ? (int)Math.Round(bytes * 1000.0 / BytesPerSecond) : 0;
+            }
+        }
+    }
+
+    public bool HasActiveCaptureListener
+    {
+        get
+        {
+            if (_disposed) return false;
+            return RunOnMta(ProbeCableCaptureListenerActive) == true;
+        }
+    }
+
     public VbCableAudioSink()
     {
         // Register Core Audio endpoint notifications on an MTA thread so COM callbacks
@@ -122,8 +156,10 @@ public sealed class VbCableAudioSink : IAudioSink
         public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId) { }
         public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key)
         {
-            string? cached = owner._cachedInputId;
-            if (!string.IsNullOrEmpty(cached) && string.Equals(pwstrDeviceId, cached, StringComparison.OrdinalIgnoreCase))
+            string? cachedIn = owner._cachedInputId;
+            string? cachedOut = owner._cachedOutputId;
+            if ((!string.IsNullOrEmpty(cachedIn) && string.Equals(pwstrDeviceId, cachedIn, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(cachedOut) && string.Equals(pwstrDeviceId, cachedOut, StringComparison.OrdinalIgnoreCase)))
                 owner.InvalidateDeviceCache();
         }
     }
@@ -165,7 +201,11 @@ public sealed class VbCableAudioSink : IAudioSink
     public void InvalidateDeviceCache()
     {
         _cachedInputId = null;
+        _cachedOutputId = null;
     }
+
+    private PreRollWaveProvider CreatePreRollProvider(BufferedWaveProvider buffer) =>
+        new(buffer, new AudioLeadInGate(PreRollBytes, LeadInMaxWaitMs), OnLeadInReleased);
 
     public bool Prepare()
     {
@@ -173,6 +213,7 @@ public sealed class VbCableAudioSink : IAudioSink
         EventHandler<StoppedEventArgs>? oldHandler = null;
         MMDevice? oldDev = null;
         Timer? oldTimer = null;
+        Timer? oldLeadInTimer = null;
 
         lock (_lock)
         {
@@ -183,32 +224,33 @@ public sealed class VbCableAudioSink : IAudioSink
 
             if (_wasapiOut != null && _buffer != null && _wasapiOut.PlaybackState == PlaybackState.Playing)
             {
-                _preRoll?.Reset();
+                _preRoll?.Reset(Environment.TickCount64, holdForListener: true, listenerAlreadyActive: false);
                 return true;
             }
 
-            if (_wasapiOut != null || _ownedDevice != null || _volumeGuardTimer != null)
+            if (_wasapiOut != null || _ownedDevice != null || _volumeGuardTimer != null || _leadInPollTimer != null)
             {
-                DetachStreamLocked(preserveBuffer: false, out oldOut, out oldHandler, out oldDev, out oldTimer);
+                DetachStreamLocked(preserveBuffer: false, out oldOut, out oldHandler, out oldDev, out oldTimer, out oldLeadInTimer);
             }
 
             if (_buffer == null || _preRoll == null || _preparedBufferClaimed)
             {
                 _buffer = new BufferedWaveProvider(_format)
                 {
-                    BufferDuration = TimeSpan.FromMilliseconds(500),
+                    BufferDuration = TimeSpan.FromMilliseconds(BufferDurationMs),
                     DiscardOnBufferOverflow = true
                 };
-                _preRoll = new PreRollWaveProvider(_buffer, PreRollBytes);
+                _preRoll = CreatePreRollProvider(_buffer);
+                _preRoll.Reset(Environment.TickCount64, holdForListener: true, listenerAlreadyActive: false);
                 _preparedBufferClaimed = false;
             }
             else
             {
-                _preRoll.Reset();
+                _preRoll.Reset(Environment.TickCount64, holdForListener: true, listenerAlreadyActive: false);
             }
         }
 
-        DisposeStreamResources(oldOut, oldHandler, oldDev, oldTimer, waitForTeardown: false);
+        DisposeStreamResources(oldOut, oldHandler, oldDev, oldTimer, oldLeadInTimer, waitForTeardown: false);
         return true;
     }
 
@@ -230,6 +272,7 @@ public sealed class VbCableAudioSink : IAudioSink
         EventHandler<StoppedEventArgs>? oldHandler = null;
         MMDevice? oldDev = null;
         Timer? oldTimer = null;
+        Timer? oldLeadInTimer = null;
         BufferedWaveProvider? preparedBuf = null;
         PreRollWaveProvider? preparedPre = null;
         bool alreadyPlaying = false;
@@ -254,7 +297,7 @@ public sealed class VbCableAudioSink : IAudioSink
                 if (!preservePreparedBuffer)
                 {
                     if (resetRecovery) _ownerGen++;
-                    _preRoll?.Reset();
+                    _preRoll?.Reset(Environment.TickCount64, holdForListener: true, listenerAlreadyActive: false);
                 }
                 existingDeviceId = _activeDeviceId;
                 alreadyPlaying = true;
@@ -273,18 +316,23 @@ public sealed class VbCableAudioSink : IAudioSink
                 {
                     _ownerGen++;
                 }
-                DetachStreamLocked(preserveBuffer: reusePrepared, out oldOut, out oldHandler, out oldDev, out oldTimer);
+                DetachStreamLocked(preserveBuffer: reusePrepared, out oldOut, out oldHandler, out oldDev, out oldTimer, out oldLeadInTimer);
                 myGen = _streamGen;
             }
         }
 
         if (alreadyPlaying)
         {
-            RunOnMta(() => { EnsureCableEndpointsAndSessionHealthy(existingDeviceId); return true; });
+            RunOnMta(() =>
+            {
+                EnsureCableEndpointsAndSessionHealthy(existingDeviceId);
+                ApplyInitialLeadInProbe(myGen);
+                return true;
+            });
             return true;
         }
 
-        DisposeStreamResources(oldOut, oldHandler, oldDev, oldTimer);
+        DisposeStreamResources(oldOut, oldHandler, oldDev, oldTimer, oldLeadInTimer);
 
         return RunOnMta(() => CreateAndStartStreamOnMta(preparedBuf, preparedPre, myGen));
     }
@@ -309,10 +357,25 @@ public sealed class VbCableAudioSink : IAudioSink
 
             var buf = preparedBuf ?? new BufferedWaveProvider(_format)
             {
-                BufferDuration = TimeSpan.FromMilliseconds(500),
+                BufferDuration = TimeSpan.FromMilliseconds(BufferDurationMs),
                 DiscardOnBufferOverflow = true
             };
-            var pre = preparedPre ?? new PreRollWaveProvider(buf, PreRollBytes);
+            PreRollWaveProvider pre;
+            if (preparedPre != null)
+            {
+                pre = preparedPre;
+            }
+            else
+            {
+                pre = CreatePreRollProvider(buf);
+                pre.Reset(Environment.TickCount64, holdForListener: true, listenerAlreadyActive: false);
+            }
+
+            bool? listenerActive = ProbeCableCaptureListenerActive();
+            if (listenerActive == true)
+                pre.SetCaptureListenerActive(true);
+            else if (listenerActive == null)
+                pre.DisableListenerHold();
 
             // Prevent NAudio WasapiOut from capturing a SynchronizationContext.
             var prevCtx = SynchronizationContext.Current;
@@ -345,13 +408,15 @@ public sealed class VbCableAudioSink : IAudioSink
                     _preRoll = pre;
                     _preparedBufferClaimed = false;
                     StartVolumeGuardLocked(myGen);
+                    if (pre.IsWaitingForListener)
+                        StartLeadInPollLocked(myGen);
                     committed = true;
                 }
             }
 
             if (!committed)
             {
-                DisposeStreamResources(wasapiOut, stoppedHandler, device, null);
+                DisposeStreamResources(wasapiOut, stoppedHandler, device, null, null);
                 ClearPreparedBuffersIfCurrent(myGen);
                 return false;
             }
@@ -363,7 +428,7 @@ public sealed class VbCableAudioSink : IAudioSink
         {
             KodaLog.Error("AudioSink", "Failed to start WASAPI playback on CABLE Input", ex);
             InvalidateDeviceCache();
-            DisposeStreamResources(wasapiOut, stoppedHandler, device, null);
+            DisposeStreamResources(wasapiOut, stoppedHandler, device, null, null);
             ClearPreparedBuffersIfCurrent(myGen);
             return false;
         }
@@ -385,6 +450,7 @@ public sealed class VbCableAudioSink : IAudioSink
             if (_scratch.Length < byteCount) _scratch = new byte[Math.Max(byteCount, _scratch.Length * 2)];
             global::System.Buffer.BlockCopy(samples.ToArray(), 0, _scratch, 0, byteCount);
             _buffer.AddSamples(_scratch, 0, byteCount);
+            _preRoll?.NotifyAudioBuffered(Environment.TickCount64);
         }
     }
 
@@ -398,17 +464,21 @@ public sealed class VbCableAudioSink : IAudioSink
             if (_scratch.Length < byteCount) _scratch = new byte[Math.Max(byteCount, _scratch.Length * 2)];
             global::System.Buffer.BlockCopy(samples, 0, _scratch, 0, byteCount);
             _buffer.AddSamples(_scratch, 0, byteCount);
+            _preRoll?.NotifyAudioBuffered(Environment.TickCount64);
         }
     }
 
     public async Task DrainAsync(int maxTimeoutMs = 200, CancellationToken ct = default)
     {
         PreRollWaveProvider? pre;
+        Timer? leadInTimer;
         lock (_lock)
         {
             pre = _preRoll;
             pre?.ReleasePreRoll();
+            StopLeadInPollLocked(out leadInTimer);
         }
+        try { leadInTimer?.Dispose(); } catch { }
 
         if (pre == null) return;
 
@@ -453,6 +523,7 @@ public sealed class VbCableAudioSink : IAudioSink
         EventHandler<StoppedEventArgs>? stoppedHandler;
         MMDevice? ownedDevice;
         Timer? volumeGuardTimer;
+        Timer? leadInPollTimer;
 
         lock (_lock)
         {
@@ -461,10 +532,10 @@ public sealed class VbCableAudioSink : IAudioSink
 
             _ownerGen++;
             _stopRequested = true;
-            DetachStreamLocked(preserveBuffer: false, out wasapiOut, out stoppedHandler, out ownedDevice, out volumeGuardTimer);
+            DetachStreamLocked(preserveBuffer: false, out wasapiOut, out stoppedHandler, out ownedDevice, out volumeGuardTimer, out leadInPollTimer);
         }
 
-        DisposeStreamResources(wasapiOut, stoppedHandler, ownedDevice, volumeGuardTimer);
+        DisposeStreamResources(wasapiOut, stoppedHandler, ownedDevice, volumeGuardTimer, leadInPollTimer);
     }
 
     public AudioHealthState ProbeHealth(out string detail)
@@ -544,6 +615,166 @@ public sealed class VbCableAudioSink : IAudioSink
     {
         _volumeGuardTimer?.Dispose();
         _volumeGuardTimer = new Timer(_ => RunVolumeGuardTick(expectedGen), null, 1500, 3000);
+    }
+
+    private void StartLeadInPollLocked(int expectedGen)
+    {
+        _leadInPollTimer?.Dispose();
+        _leadInPollTimer = new Timer(_ => RunLeadInPollTick(expectedGen), null, LeadInPollIntervalMs, LeadInPollIntervalMs);
+    }
+
+    private void StopLeadInPollLocked(out Timer? timer)
+    {
+        timer = _leadInPollTimer;
+        _leadInPollTimer = null;
+    }
+
+    private void ApplyInitialLeadInProbe(int expectedGen)
+    {
+        bool? listenerActive = ProbeCableCaptureListenerActive();
+        Timer? obsoleteTimer = null;
+        lock (_lock)
+        {
+            if (_disposed || _stopRequested || _streamGen != expectedGen || _preRoll == null) return;
+            if (listenerActive == true)
+            {
+                _preRoll.SetCaptureListenerActive(true);
+                StopLeadInPollLocked(out obsoleteTimer);
+            }
+            else if (listenerActive == null)
+            {
+                _preRoll.DisableListenerHold();
+                StopLeadInPollLocked(out obsoleteTimer);
+            }
+            else if (_preRoll.IsWaitingForListener)
+            {
+                StartLeadInPollLocked(expectedGen);
+            }
+        }
+        try { obsoleteTimer?.Dispose(); } catch { }
+    }
+
+    private void RunLeadInPollTick(int expectedGen)
+    {
+        if (_disposed || _stopRequested) return;
+        if (Interlocked.Exchange(ref _leadInPollInFlight, 1) != 0) return;
+        try
+        {
+            PreRollWaveProvider? pre;
+            Timer? staleTimer = null;
+            lock (_lock)
+            {
+                if (_disposed || _stopRequested || _streamGen != expectedGen || _preRoll == null || !_preRoll.IsWaitingForListener)
+                {
+                    if (_streamGen == expectedGen || _disposed || _stopRequested)
+                        StopLeadInPollLocked(out staleTimer);
+                    pre = null;
+                }
+                else
+                {
+                    pre = _preRoll;
+                }
+            }
+
+            if (staleTimer != null)
+            {
+                try { staleTimer.Dispose(); } catch { }
+            }
+            if (pre == null) return;
+
+            bool? active = ProbeCableCaptureListenerActive();
+            if (active == true)
+                pre.SetCaptureListenerActive(true);
+            else if (active == null)
+                pre.DisableListenerHold();
+
+            if (active != false || !pre.IsWaitingForListener)
+            {
+                Timer? doneTimer = null;
+                lock (_lock)
+                {
+                    if (_streamGen == expectedGen)
+                        StopLeadInPollLocked(out doneTimer);
+                }
+                try { doneTimer?.Dispose(); } catch { }
+            }
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref _leadInPollInFlight, 0);
+        }
+    }
+
+    private void OnLeadInReleased(LeadInReleaseReason reason, long waitedMs, int bufferedBytes)
+    {
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            Timer? doneTimer = null;
+            lock (_lock)
+            {
+                if (_preRoll == null || !_preRoll.IsWaitingForListener)
+                    StopLeadInPollLocked(out doneTimer);
+            }
+            try { doneTimer?.Dispose(); } catch { }
+
+            if ((reason is LeadInReleaseReason.CaptureListenerActive or LeadInReleaseReason.WaitTimeout) && waitedMs > 40)
+            {
+                int bufferedMs = (int)Math.Round(bufferedBytes * 1000.0 / BytesPerSecond);
+                KodaLog.Info("AudioSink", $"Lead-in released ({reason}, waited={waitedMs}ms, buffered={bufferedMs}ms)");
+            }
+        });
+    }
+
+    private bool? ProbeCableCaptureListenerActive()
+    {
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            using var capture = ResolveCableOutput(en);
+            if (capture == null) return null;
+
+            uint selfPid = (uint)Environment.ProcessId;
+            var sessions = capture.AudioSessionManager.Sessions;
+            for (int i = 0; i < sessions.Count; i++)
+            {
+                using var session = sessions[i];
+                uint pid = session.GetProcessID;
+                if (pid == 0 || pid == selfPid) continue;
+                if (session.State == AudioSessionState.AudioSessionStateActive)
+                    return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private MMDevice? ResolveCableOutput(MMDeviceEnumerator en)
+    {
+        string? cachedId = _cachedOutputId;
+        if (!string.IsNullOrEmpty(cachedId))
+        {
+            MMDevice? cached = null;
+            try
+            {
+                cached = en.GetDevice(cachedId);
+                if (cached.State == DeviceState.Active) return cached;
+                cached.Dispose();
+                cached = null;
+            }
+            catch
+            {
+                try { cached?.Dispose(); } catch { }
+            }
+            _cachedOutputId = null;
+        }
+
+        var found = FindEndpoint(en, DataFlow.Capture, "CABLE Output");
+        if (found != null) _cachedOutputId = found.ID;
+        return found;
     }
 
     private void RunVolumeGuardTick(int expectedGen)
@@ -768,11 +999,15 @@ public sealed class VbCableAudioSink : IAudioSink
         out WasapiOut? wasapiOut,
         out EventHandler<StoppedEventArgs>? stoppedHandler,
         out MMDevice? ownedDevice,
-        out Timer? volumeGuardTimer)
+        out Timer? volumeGuardTimer,
+        out Timer? leadInPollTimer)
     {
         _streamGen++;
         volumeGuardTimer = _volumeGuardTimer;
         _volumeGuardTimer = null;
+
+        leadInPollTimer = _leadInPollTimer;
+        _leadInPollTimer = null;
 
         wasapiOut = _wasapiOut;
         _wasapiOut = null;
@@ -798,9 +1033,11 @@ public sealed class VbCableAudioSink : IAudioSink
         EventHandler<StoppedEventArgs>? stoppedHandler,
         MMDevice? ownedDevice,
         Timer? volumeGuardTimer,
+        Timer? leadInPollTimer,
         bool waitForTeardown = true)
     {
         try { volumeGuardTimer?.Dispose(); } catch { }
+        try { leadInPollTimer?.Dispose(); } catch { }
 
         if (wasapiOut == null && ownedDevice == null) return;
 
@@ -840,6 +1077,7 @@ public sealed class VbCableAudioSink : IAudioSink
         EventHandler<StoppedEventArgs>? stoppedHandler;
         MMDevice? ownedDevice;
         Timer? volumeGuardTimer;
+        Timer? leadInPollTimer;
 
         lock (_lock)
         {
@@ -847,10 +1085,10 @@ public sealed class VbCableAudioSink : IAudioSink
             _disposed = true;
             _ownerGen++;
             _stopRequested = true;
-            DetachStreamLocked(preserveBuffer: false, out wasapiOut, out stoppedHandler, out ownedDevice, out volumeGuardTimer);
+            DetachStreamLocked(preserveBuffer: false, out wasapiOut, out stoppedHandler, out ownedDevice, out volumeGuardTimer, out leadInPollTimer);
         }
 
-        DisposeStreamResources(wasapiOut, stoppedHandler, ownedDevice, volumeGuardTimer);
+        DisposeStreamResources(wasapiOut, stoppedHandler, ownedDevice, volumeGuardTimer, leadInPollTimer);
 
         MMDeviceEnumerator? notifyEnum;
         EndpointClient? notifyClient;

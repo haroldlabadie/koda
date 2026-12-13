@@ -238,6 +238,93 @@ public sealed class AudioTests
         Assert.True(pauseMs >= 450);
     }
 
+    [Fact]
+    public void AudioLeadInGate_HoldsUntilCaptureListenerActiveAndReleasesOnce()
+    {
+        var gate = new AudioLeadInGate(minPreRollBytes: 1024, maxWaitMs: 1500);
+        gate.Reset(1_000, holdForListener: true, listenerAlreadyActive: false);
+
+        Assert.True(gate.IsWaitingForListener);
+        Assert.False(gate.IsReleased);
+
+        gate.NotifyAudioBuffered(1_050);
+        Assert.False(gate.ShouldAllowPlayback(2048, 1_200, out var r1, out _));
+        Assert.Equal(LeadInReleaseReason.None, r1);
+
+        gate.SetCaptureListenerActive(true);
+        Assert.False(gate.IsWaitingForListener);
+        Assert.True(gate.SawCaptureListener);
+
+        // Still respects minimum pre-roll before releasing
+        Assert.False(gate.ShouldAllowPlayback(512, 1_250, out _, out _));
+
+        // Releases once minimum pre-roll is met and reports elapsed wait from first buffered audio
+        Assert.True(gate.ShouldAllowPlayback(2048, 1_300, out var r2, out long waited));
+        Assert.Equal(LeadInReleaseReason.CaptureListenerActive, r2);
+        Assert.Equal(250, waited);
+
+        // Subsequent reads stay allowed and only report the transition once
+        Assert.True(gate.ShouldAllowPlayback(2048, 1_320, out var r3, out _));
+        Assert.Equal(LeadInReleaseReason.None, r3);
+    }
+
+    [Fact]
+    public void AudioLeadInGate_ReleasesImmediatelyWhenListenerAlreadyActiveOrHoldDisabled()
+    {
+        var gate = new AudioLeadInGate(minPreRollBytes: 1024, maxWaitMs: 1500);
+
+        // Already-active listener (e.g. always-listening capture app) releases at minPreRoll with zero wait
+        gate.Reset(2_000, holdForListener: true, listenerAlreadyActive: true);
+        Assert.False(gate.IsWaitingForListener);
+        gate.NotifyAudioBuffered(2_010);
+        Assert.True(gate.ShouldAllowPlayback(1024, 2_010, out var r1, out long w1));
+        Assert.Equal(LeadInReleaseReason.CaptureListenerActive, r1);
+        Assert.Equal(0, w1);
+
+        // Disabling hold mid-wait (CABLE Output probe unavailable) falls back cleanly to PreRollReady
+        gate.Reset(3_000, holdForListener: true, listenerAlreadyActive: false);
+        gate.NotifyAudioBuffered(3_020);
+        Assert.False(gate.ShouldAllowPlayback(2048, 3_050, out _, out _));
+        gate.DisableListenerHold();
+        Assert.False(gate.IsWaitingForListener);
+        Assert.True(gate.ShouldAllowPlayback(2048, 3_060, out var r2, out _));
+        Assert.Equal(LeadInReleaseReason.PreRollReady, r2);
+
+        // Non-listener mode releases purely on minPreRoll
+        gate.Reset(4_000, holdForListener: false);
+        Assert.False(gate.ShouldAllowPlayback(512, 4_010, out _, out _));
+        Assert.True(gate.ShouldAllowPlayback(1024, 4_020, out var r3, out _));
+        Assert.Equal(LeadInReleaseReason.PreRollReady, r3);
+    }
+
+    [Fact]
+    public void AudioLeadInGate_AutoReleasesOnWaitTimeoutAndSupportsManualRelease()
+    {
+        var gate = new AudioLeadInGate(minPreRollBytes: 1024, maxWaitMs: 1500);
+        gate.Reset(0, holdForListener: true, listenerAlreadyActive: false);
+
+        // Wait deadline must not start before the first buffered audio frame arrives
+        Assert.False(gate.ShouldAllowPlayback(0, 2_000, out _, out _));
+
+        gate.NotifyAudioBuffered(2_000);
+        Assert.False(gate.ShouldAllowPlayback(4096, 3_499, out var rBefore, out _));
+        Assert.Equal(LeadInReleaseReason.None, rBefore);
+
+        Assert.True(gate.ShouldAllowPlayback(4096, 3_500, out var rTimeout, out long waited));
+        Assert.Equal(LeadInReleaseReason.WaitTimeout, rTimeout);
+        Assert.Equal(1500, waited);
+
+        // Manual release during DrainAsync opens the gate immediately
+        gate.Reset(5_000, holdForListener: true, listenerAlreadyActive: false);
+        gate.NotifyAudioBuffered(5_050);
+        gate.Release(5_200);
+        Assert.True(gate.IsReleased);
+        Assert.Equal(LeadInReleaseReason.Manual, gate.ReleaseReason);
+        Assert.Equal(150, gate.WaitedMs);
+        Assert.True(gate.ShouldAllowPlayback(256, 5_210, out var rManual, out _));
+        Assert.Equal(LeadInReleaseReason.None, rManual);
+    }
+
     private static short[] GenerateSine(double freqHz, double amplitude, int count)
     {
         var samples = new short[count];

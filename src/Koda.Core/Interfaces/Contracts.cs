@@ -21,6 +21,8 @@ public interface IAudioSink : IDisposable
 {
     bool IsPlaying { get; }
     int StreamGeneration => 0;
+    int BufferedDurationMs => 0;
+    bool HasActiveCaptureListener => false;
     bool Prepare();
     bool Start(bool preservePreparedBuffer = false);
     void WriteSamples(ReadOnlySpan<short> samples);
