@@ -9,7 +9,7 @@
 目前市面上存在外观几乎一致的两种 G9N9N 遥控器：Google 原厂版本，以及采用 **珠海杰理科技（Zhuhai Jieli）** BLE 芯片方案的第三方替换款。后者沿用了相同的蓝牙名称 `Chromecast Remote` 和 Google 的 PnP 标识 `VID_18D1&PID_9450`，但固件行为和 GATT 服务有明显区别。
 
 - **珠海杰理方案（`zhuhai_jieli` / `REV_011B`）**：**已完成完整实机测试与长期日常使用验证**。
-- **Google 原厂 G9N9N**：Koda 按标准 ATVV 1.0 与 HID 协议实现，理论兼容，但**尚未在原厂真机上实测**。
+- **Google 原厂 G9N9N（如 `REV_0110` / FW `26.x`）**：Koda 按标准 ATVV 1.0、HID 及社区抓包特性完成针对性兼容加固，但**尚未在原厂真机上实测**。
 
 ### 指纹对比
 
@@ -17,7 +17,7 @@
 |---|---|---|
 | 蓝牙设备名 | `Chromecast Remote` | `Chromecast Remote` |
 | PnP VID / PID | `VID_18D1&PID_9450` | `VID_18D1&PID_9450` |
-| PnP 版本号（`0x2A50`） | **`REV_011B`**（`0x011B`） | 官方批次版本号 |
+| PnP 版本号（`0x2A50`） | **`REV_011B`**（`0x011B`） | 官方批次版本号（如 `REV_0110`） |
 | GATT 厂商名（`0x2A29`） | **`zhuhai_jieli`** | `Google` |
 | GATT 型号（`0x2A24`） | **`hid_mouse`** | 官方型号字符串 |
 | GATT 固件 / 硬件版本 | `0.0.1` / `CR PVT/MP0.0.1` | 官方多段版本号（如 `24.x` / `26.x`） |
@@ -79,7 +79,8 @@ Koda 通过 WinRT `GattCharacteristic` 直接通信：
 |---|---|---|---|
 | `0x0A` | Host → Remote | `GET_CAPS` | `[0x0A, 0x01, 0x00, 0x00, 0x03, 0x03]` |
 | `0x0B` | Remote → Host（Control） | `CAPS_RESP` | 返回版本（`0x0100`）、编解码器（`0x02` = IMA-ADPCM 16 kHz）、交互模式、帧长（`0x011B` 为 `247B`） |
-| `0x0C` | Host → Remote | `MIC_OPEN` | `[0x0C, 0x00]` |
+| `0x0C` | Host → Remote | `MIC_OPEN` | `[0x0C, mode]`（`0x00` 按需模式；`0x01` 采集模式，原厂固件拒绝 `0x00` 或免提重开时可自动回退 `0x01`） |
+| `0x0F` | Remote → Host（Control） | `MIC_OPEN_ERROR` | 遥控器拒绝 `MIC_OPEN`（如旧会话未关闭或模式不匹配） |
 | `0x04` | Remote → Host（Control） | `AUDIO_START` | `[0x04, interaction, codec, sessionId]` |
 | `0x0A` | Remote → Host（Control） | `AUDIO_SYNC` | 同步 IMA-ADPCM `predictor` 与 `stepIndex` |
 | `0x0E` | Host → Remote | `MIC_EXTEND` | `[0x0E, sessionId]`（`0x011B` 固件忽略） |
@@ -116,7 +117,24 @@ Koda 通过 WinRT `GattCharacteristic` 直接通信：
 
 ---
 
-## 5. 按键 HID Consumer Usage 映射表
+## 5. Google 原厂 G9N9N（`0x0110` / FW `26.x`）协议差异与兼容加固
+
+以下特性依据 ATVV 1.0 规范及开源社区对原厂 G9N9N（`REV_0110` / FW `26.2`）的抓包记录整理，已在 `AtvvStreamGuard` 与 `G9N9NBluetoothLink` 中实现兼容处理（**尚待原厂真机回归验证**）：
+
+1. **物理语音键先发 `AUDIO_START` 再跟 `START_SEARCH`**
+   - 原厂固件按下物理语音键时会先发送 `AUDIO_START (04 03 02 <sid>)`，随后再发一条尾随 `START_SEARCH (08)`。
+   - **应对**：`AtvvStreamGuard` 在收到遥控器主动触发的 `AUDIO_START` 后 `1,000 ms` 内吸收同一次按压附带的 `START_SEARCH`，避免在按一下/按住模式中被误判为“第二次按下停麦”。
+2. **严格校验精确 `stream_id`**
+   - 原厂固件会忽略 `MIC_CLOSE(0x00/0xFF)`，且前一条按压流未用精确 `stream_id` 关闭时会拒绝新的 `MIC_OPEN`。
+   - **应对**：免提重开与停麦时始终发送精确 `MIC_CLOSE(<sid>)`；二次按键终止免提录音时，将第二按新开启的 `<newSid>` 记入延迟关闭槽，待其 `AUDIO_STOP` 到达时补发 `MIC_CLOSE(<newSid>)`。
+3. **免提重开节奏与 `0x00 / 0x01` 模式回退**
+   - 对非 `0x011B` 设备，物理语音键短按松手转免提时先发 `MIC_CLOSE(<sid>)` 并等待 `250 ms`，再以 `400 ms` 间隔按 `0x00 → 0x01 → 0x00` 顺序重试；主机主动开麦若收到 `MIC_OPEN_ERROR (0x0F)`，自动以采集模式 `0x01` 重试一次。
+4. **晚到孤儿流自动清理**
+   - 若主机取消了开麦或免提重开超时，对之后 `1,500 ms` 内晚到且处于空闲态的 `AUDIO_START` 自动回发 `MIC_CLOSE(<sid>)`，防止遥控器卡在后台推流状态。
+
+---
+
+## 6. 按键 HID Consumer Usage 映射表
 
 全部 14 颗可映射按键及物理语音键的解码定义见 [G9N9NButtons.cs](../src/Koda.Core/Protocol/G9N9NButtons.cs)：
 

@@ -34,7 +34,7 @@ On third-party replacement G9N9N units built with a **Zhuhai Jieli** (`zhuhai_ji
 | Variant | Identification | Test Status |
 |---|---|---|
 | **Zhuhai Jieli G9N9N (`0x011B`)** | BLE name `Chromecast Remote`, PnP ID `VID_18D1&PID_9450&REV_011B`, GATT Manufacturer `zhuhai_jieli`, Firmware `0.0.1`, Vendor Service `0000AE40-0000-1000-8000-00805F9B34FB` | **Tested on physical hardware** |
-| **Genuine Google G9N9N** | BLE name `Chromecast Remote`, PnP ID `VID_18D1&PID_9450`, ATVV Service `AB5E0001-5A21-4F05-BC7D-AF01F617B664` | **Not yet tested on physical hardware** (implements standard ATVV 1.0 and HID; community reports welcome) |
+| **Genuine Google G9N9N** | BLE name `Chromecast Remote`, PnP ID `VID_18D1&PID_9450`, ATVV Service `AB5E0001-5A21-4F05-BC7D-AF01F617B664` | **Not yet tested on physical hardware** (hardened for ATVV 1.0 stream-ID and `0x0110` control quirks; community reports welcome) |
 
 See [Hardware & Protocol Reference](docs/hardware-and-protocol.md) (Chinese) for GATT UUID details and PowerShell identification commands.
 
@@ -47,6 +47,7 @@ See [Hardware & Protocol Reference](docs/hardware-and-protocol.md) (Chinese) for
   - Adjustable microphone gain (`-6 dB` to `+24 dB`) with built-in peak limiting and automatic gain recommendations based on recent recordings.
   - Handles the `0x011B` 60-second firmware limit by renewing the microphone during natural speech pauses instead of cutting off mid-sentence.
   - Works with both the physical **Assistant** button and any remapped voice button, supporting **Tap to Talk** (hands-free toggle) and **Hold to Talk** (release to stop).
+  - Capture-aware lead-in buffering holds opening PCM frames until your dictation app opens `CABLE Output` and drains buffered speech before releasing the hotkey, preventing clipped first or last syllables.
   - Automatically unmutes VB-CABLE and recovers from silent streams without interrupting your dictation app.
 - **Full Button Remapping**
   - All 14 mappable buttons support **Single Click**, **Double Click**, **Long Press**, and **Hold-Repeat**.

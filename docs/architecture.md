@@ -8,14 +8,14 @@ Koda 基于 .NET 10 与 WPF 构建，代码分为 4 个项目，将纯协议与�
 
 ```mermaid
 flowchart LR
-    Remote["G9N9N 遥控器（BLE / 0x011B）"]
+    Remote["G9N9N 遥控器（BLE / 0x011B & 0x0110）"]
 
     subgraph VoicePath["语音链路（16 kHz ATVV）"]
-        BLE["G9N9NBluetoothLink\nWinRT GATT ATVV"]
+        BLE["G9N9NBluetoothLink\nWinRT GATT ATVV + AtvvStreamGuard"]
         ADPCM["ImaAdpcmDecoder\n+ AtvvFrameAccumulator"]
-        DSP["AudioProcessor\nFIR 滤波 + 增益 + 软限幅"]
+        DSP["AudioProcessor\nButterworth 带通 + 20ms 淡入 + 增益 + 软限幅"]
         Renew["VoiceRenewalPolicy\n42-57.5s 语间停顿续期"]
-        WASAPI["VbCableAudioSink\nWASAPI -> CABLE Input"]
+        WASAPI["VbCableAudioSink\nAudioLeadInGate 首字缓冲 + WASAPI -> CABLE Input"]
         Mic["VB-CABLE Output\n（语音输入法麦克风）"]
     end
 
@@ -42,10 +42,10 @@ flowchart LR
 
 | 项目 | 目标框架 | 职责 |
 |---|---|---|
-| `src/Koda.Core` | `net10.0`（跨平台纯逻辑） | ATVV / G9N9N 协议解析、`ImaAdpcmDecoder`、`AudioProcessor`、`VoiceRenewalPolicy`、`GainAdvisor`、`GestureEngine`、`ActionCatalog`、`ConfigStore`、`KodaStrings` 双语文本、`KodaLog` |
-| `src/Koda.Windows` | `net10.0-windows10.0.19041.0` | `G9N9NBluetoothLink`（WinRT BLE GATT）、`G9N9NEtwReceiver`（BthPort ETW 4 ms 刷新）、`VbCableAudioSink`（NAudio WASAPI）、`WasapiDictationMonitor`、`UsbKeyboardInjector`（HIDMaestro + `SendInput`）、`BleConnectionWatcher`、`VoiceKeyGuard`、`StartupRegistry` |
-| `src/Koda.App` | `net10.0-windows10.0.19041.0`（WPF） | `KodaController` 编排、`MainWindow`、`RemoteCanvasControl`、`TrayIconManager` + `TrayMenuWindow`、`ThemeManager`、`ShortcutRecorder`、无头 `--self-test-ui` 与 `--render-preview` |
-| `src/Koda.Tests` | `net10.0-windows10.0.19041.0`（xUnit） | 协议解析、音频 DSP、限幅与增益建议、语间续期、手势计时、ETW 句柄绑定、配置持久化与双语切换单元测试 |
+| `src/Koda.Core` | `net10.0`（跨平台纯逻辑） | ATVV / G9N9N 协议解析、`AtvvStreamGuard`、`NativeSmartToggleState`、`ImaAdpcmDecoder`、`AudioProcessor`、`AudioLeadInGate`、`VoiceRenewalPolicy`、`GainAdvisor`、`GestureEngine`、`ActionCatalog`、`ConfigStore`、`KodaStrings` 双语文本、`KodaLog` |
+| `src/Koda.Windows` | `net10.0-windows10.0.19041.0` | `G9N9NBluetoothLink`（按连接生命周期、语音控制、续期与音频管线拆分的 WinRT BLE GATT）、`G9N9NEtwReceiver`（BthPort ETW 4 ms 刷新）、`VbCableAudioSink`（NAudio WASAPI 与采集端就绪感知首字缓冲）、`WasapiDictationMonitor`、`UsbKeyboardInjector`（HIDMaestro + `SendInput`）、`BleConnectionWatcher`、`VoiceKeyGuard`、`StartupRegistry` |
+| `src/Koda.App` | `net10.0-windows10.0.19041.0`（WPF） | `KodaController` 编排、`MainWindow`、`RemoteCanvasControl`、`TrayIconManager` + `TrayMenuWindow`、`ThemeManager`、`ShortcutRecorder`、`UiDiagnosticsRunner`（无头 `--self-test-ui` / `--render-preview` / `--render-verify`） |
+| `src/Koda.Tests` | `net10.0-windows10.0.19041.0`（xUnit） | 协议解析与 `AtvvStreamGuard`、音频 DSP、首字缓冲门控、限幅与增益建议、语间续期、手势计时、ETW 句柄绑定、配置持久化与双语切换单元测试 |
 
 ---
 
@@ -53,10 +53,11 @@ flowchart LR
 
 解码后的 16 kHz PCM 数据在 `G9N9NBluetoothLink` 的单个有界工作通道内顺序处理：
 
-1. **去阶梯滤波（`AudioProcessor`）**：使用 3 抽头因果二项式 FIR（`(p2 + 2*p1 + cur) >> 2`）平滑 IMA-ADPCM 量化台阶。
+1. **带通滤波与平滑开麦（`AudioProcessor`）**：采用 `90 Hz` 二阶 Butterworth 高通（去除直流偏移与低频风噪）与 `4.5 kHz` 四阶 Butterworth 低通（滤除 BLE/ADC 带外高频谐波与嘶声），配合 `20 ms` 余弦淡入消除开麦瞬态爆音。
 2. **数字增益与软拐点限幅**：`-6 dB` 至 `+24 dB` 增益在 `0.88` 满量程以内保持线性；超过 `0.88` 后经 `tanh` 软压缩趋近满量程，避免硬削波爆音。
 3. **自动增益建议（`GainAdvisor`）**：记录最近 5 次有效录音的**增益前原始峰值（`RawSpeechPeak`）**，以 72% 峰值为目标评估当前 dB 设置，偏小（≤ 42%）或偏大（≥ 90%）时在语音页提供一键应用建议。
-4. **无声监测与自愈**：每次开麦前校准 `CABLE Input` 端点与音频会话音量（100% 且未静音），设备拓扑变化后自动重建 WASAPI 客户端；若开麦后 1.1–1.45 秒持续无包或纯零流，透明重启遥控器麦克风而不关闭输入法。
+4. **首字缓冲与动态尾音排空（`AudioLeadInGate` + `VbCableAudioSink`）**：虚拟麦克风内置 `3 s` 环形缓冲；开麦后每 `25 ms` 探测 `CABLE Output` 是否有外部活动采集会话，在语音输入法打开麦克风前暂存开场 PCM（最多等待 `1.5 s`，已有采集端时零等待），采集就绪瞬间无损回放。停麦时若采集端仍活跃，按当前缓冲余量动态延长排空预算（`180–1800 ms`）后再释放听写快捷键，避免截断首字与尾音。
+5. **无声监测与自愈**：每次开麦前校准 `CABLE Input` / `CABLE Output` 端点与音频会话音量（100% 且未静音），设备拓扑变化后自动重建 WASAPI 客户端；若开麦后 1.1–1.45 秒持续无包或纯零流，透明重启遥控器麦克风而不关闭输入法。
 
 ---
 

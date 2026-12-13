@@ -23,8 +23,8 @@ dotnet test Koda.slnx -c Release
 ```
 
 `src/Koda.Tests` 涵盖以下测试模块：
-- `ProtocolTests.cs` — ATVV 能力协商、起停、同步帧解析及 G9N9N 按键解码
-- `AudioTests.cs` — IMA-ADPCM 解码、FIR 滤波与软限幅、`VoiceRenewalPolicy` 语间续期、`GainAdvisor` 增益建议
+- `ProtocolTests.cs` — ATVV 能力协商、起停、同步帧解析、`AtvvStreamGuard` 流协调、`NativeSmartToggleState` 及 G9N9N 按键解码
+- `AudioTests.cs` — IMA-ADPCM 解码、Butterworth 带通滤波与软限幅、`AudioLeadInGate` 首字缓冲门控、`VoiceRenewalPolicy` 语间续期、`GainAdvisor` 增益建议
 - `MappingAndConfigTests.cs` — `GestureEngine` 单击/双击/长按/连发、`ConfigStore` 原子持久化、快捷键解析与双语切换
 - `EtwAndControllerTests.cs` — ETW 句柄绑定、脱敏检测与 `KodaController` 语音编排逻辑
 
@@ -32,7 +32,7 @@ dotnet test Koda.slnx -c Release
 
 ## 3. 无头 WPF 界面自检
 
-`Koda.App` 内置自动化界面自检模式（`--self-test-ui`），会在屏幕外实例化真实的 `MainWindow`、`RemoteCanvasControl`、`TrayMenuWindow` 和 `TrayIconManager`，配合空硬件桩执行真实控件交互校验（不操作真实蓝牙、ETW 或声卡）。
+`Koda.App` 通过独立的诊断入口（`src/Koda.App/Diagnostics/UiDiagnosticsRunner.cs`）提供自动化界面自检模式（`--self-test-ui`），会在屏幕外实例化真实的 `MainWindow`、`RemoteCanvasControl`、`TrayMenuWindow` 和 `TrayIconManager`，配合空硬件桩执行真实控件交互校验（不操作真实蓝牙、ETW 或声卡）。
 
 > 提示：`Koda.exe` 带有管理员权限清单（UAC），在非提权终端或自动化脚本中直接运行会被系统拦截。通过 `dotnet` 直接启动 `Koda.dll` 可在普通权限下执行界面自检与截图渲染：
 
