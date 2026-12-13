@@ -203,9 +203,8 @@ public partial class RemoteCanvasControl : UserControl
         Brush assistantIdleFill = Res("RemoteAssistantFill");
         Brush assistantIdleBorder = Res("RemoteAssistantBorder");
         Brush idleBorder = Res("RemoteKeyBorder");
-        Brush selectedFill = Res("RemoteSelectedFill");
+        Brush smartVoiceFill = Res("RemoteSmartVoiceFill");
         Brush accent = Res("AccentBrush");
-        Brush smartBorder = Res("RemoteSmartVoiceBorder");
         Brush transparent = System.Windows.Media.Brushes.Transparent;
         Brush pressedInk = System.Windows.Media.Brushes.White;
         Brush keyGlyph = Res("RemoteKeyGlyph");
@@ -236,34 +235,25 @@ public partial class RemoteCanvasControl : UserControl
                 continue;
             }
 
-            if (isSelected)
-            {
-                el.Background = isAssistant ? assistantIdleFill : selectedFill;
-                el.BorderBrush = accent;
-                el.BorderThickness = new Thickness(isVolume ? 1.4 : 1.6);
-                continue;
-            }
-
-            if (isDpadEdge || isVolume)
-                el.Background = transparent;
-            else if (isAssistant)
+            // Fill encodes Smart Voice assignment (independent of selection).
+            if (isAssistant)
                 el.Background = assistantIdleFill;
+            else if (isSmartVoice)
+                el.Background = smartVoiceFill;
+            else if (isDpadEdge || isVolume)
+                el.Background = transparent;
             else if (btn == G9N9NButton.Ok)
                 el.Background = okIdleFill;
             else
                 el.Background = idleFill;
 
-            if (isVolume)
+            // Border encodes current editor selection (independent of Smart Voice fill).
+            if (isSelected)
             {
-                el.BorderBrush = isSmartVoice ? smartBorder : transparent;
-                el.BorderThickness = new Thickness(isSmartVoice ? 1.1 : 0);
+                el.BorderBrush = accent;
+                el.BorderThickness = new Thickness(isVolume ? 1.4 : 1.6);
             }
-            else if (isSmartVoice)
-            {
-                el.BorderBrush = smartBorder;
-                el.BorderThickness = new Thickness(1.2);
-            }
-            else if (isDpadEdge)
+            else if (isDpadEdge || isVolume)
             {
                 el.BorderBrush = transparent;
                 el.BorderThickness = new Thickness(0);

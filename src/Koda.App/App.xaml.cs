@@ -328,6 +328,23 @@ public partial class App : Application
                 win.HeaderRecordingText.Text = "Live";
                 win.ShowNotice("Focus is on the elevated Koda window. Click a text input field in a normal app before triggering dictation.");
                 RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-rec-notice-dark-en.png"));
+
+                // 5-6. Separated Smart Voice (Netflix) vs Selected (Mute) state in Light & Dark
+                win.NoticeBanner.Visibility = Visibility.Collapsed;
+                win.HeaderRecordingPill.Visibility = Visibility.Collapsed;
+                KodaStrings.Apply(AppLanguage.ZhCn);
+                ctrl.ConfigStore.Update(c => c.Language = AppLanguage.ZhCn);
+                win.PopulateMockPreviewState();
+                win.SelectButtonForPreview(G9N9NButton.Mute);
+                FlushDispatcher();
+                RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-split-state-dark-zh.png"));
+
+                ThemeManager.Apply(AppThemeMode.Light);
+                FlushDispatcher();
+                win.PopulateMockPreviewState();
+                win.SelectButtonForPreview(G9N9NButton.Mute);
+                FlushDispatcher();
+                RenderWindowToPng(win, "remote", Path.Combine(outputDir, "verify-split-state-light-zh.png"));
             }
             finally
             {
@@ -385,6 +402,36 @@ public partial class App : Application
             Assert(win.RemoteCanvas.FindName("MicSlotPill") == null, "Legacy bottom MicSlotPill must be removed");
             Assert(win.HeaderRecordingPill.Visibility == Visibility.Collapsed, "HeaderRecordingPill must stay hidden while idle");
             Assert(win.LiveLevelTrack.Visibility != Visibility.Visible, "LiveLevelTrack must stay hidden while idle");
+
+            // 1a. Verify Smart Voice fill and Selected border are strictly orthogonal (no overlap)
+            {
+                var smartVoiceFill = (win.TryFindResource("RemoteSmartVoiceFill") as SolidColorBrush)?.Color;
+                var keyIdleFill = (win.TryFindResource("RemoteKeyFill") as SolidColorBrush)?.Color;
+                var keyIdleBorder = (win.TryFindResource("RemoteKeyBorder") as SolidColorBrush)?.Color;
+                var accentColor = (win.TryFindResource("AccentBrush") as SolidColorBrush)?.Color;
+
+                // Default Netflix is BOTH Smart Voice and Selected -> light red fill + red border
+                Assert((win.RemoteCanvas.BtnNetflix.Background as SolidColorBrush)?.Color == smartVoiceFill,
+                    "Selected Smart Voice key (Netflix) must keep RemoteSmartVoiceFill background");
+                Assert((win.RemoteCanvas.BtnNetflix.BorderBrush as SolidColorBrush)?.Color == accentColor,
+                    "Selected Smart Voice key (Netflix) must show AccentBrush border");
+
+                // Selecting Mute (non-Smart-Voice) -> Mute gets neutral fill + red border; Netflix keeps light red fill + neutral border
+                win.SelectButtonForPreview(G9N9NButton.Mute);
+                FlushDispatcher();
+                Assert((win.RemoteCanvas.BtnMute.Background as SolidColorBrush)?.Color == keyIdleFill,
+                    "Selected non-Smart-Voice key (Mute) must keep neutral RemoteKeyFill background");
+                Assert((win.RemoteCanvas.BtnMute.BorderBrush as SolidColorBrush)?.Color == accentColor,
+                    "Selected non-Smart-Voice key (Mute) must show AccentBrush border");
+                Assert((win.RemoteCanvas.BtnNetflix.Background as SolidColorBrush)?.Color == smartVoiceFill,
+                    "Unselected Smart Voice key (Netflix) must show RemoteSmartVoiceFill background");
+                Assert((win.RemoteCanvas.BtnNetflix.BorderBrush as SolidColorBrush)?.Color == keyIdleBorder,
+                    "Unselected Smart Voice key (Netflix) must use neutral RemoteKeyBorder (not red border)");
+
+                // Restore default Netflix selection
+                win.SelectButtonForPreview(G9N9NButton.Netflix);
+                FlushDispatcher();
+            }
 
             // 1b. Verify HeaderNavPill does NOT shift horizontally when HeaderRecordingPill appears/disappears (ZH)
             // and HeaderRecordingPill stays chrome-hit-testable and never overlaps HeaderNavPill at MinWidth
