@@ -112,6 +112,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     private volatile int _connGen;
     private int _sessionGen;
     private volatile int _audioGen;
+    private int _activeSinkGen;
     private int _disposed;
 
     private TaskCompletionSource<AtvvCapabilities?>? _capsTcs;
@@ -418,8 +419,13 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             }
             catch (OperationCanceledException)
             {
-                if (connToken.IsCancellationRequested || gen != _connGen)
+                if (gen != _connGen)
                     return false;
+                if (connToken.IsCancellationRequested)
+                {
+                    await DisconnectCoreAsync(gen, ConnectionState.Disconnected, "连接已取消", emitAlways: true).ConfigureAwait(false);
+                    return false;
+                }
 
                 KodaLog.Warn("BLE", $"Connect timed out for 0x{bluetoothAddress:X12}");
                 await DisconnectCoreAsync(gen, ConnectionState.Disconnected, "连接遥控器超时（请按任意键唤醒后重试）", emitAlways: true).ConfigureAwait(false);
@@ -468,6 +474,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     {
         bool hadDevice;
         bool phaseChanged;
+        int sinkGenToStop;
         string emitDetail;
         CancellationTokenSource? connCts;
         GattDeviceService? atvvService;
@@ -483,8 +490,10 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (expectedGen.HasValue && _connGen != expectedGen.Value)
                 return;
 
-            hadDevice = _device != null || IsReady;
-            emitDetail = emitAlways ? nextDetail : _connectedName;
+            bool wasConnecting = _connectionState == ConnectionState.Connecting;
+            hadDevice = _device != null || IsReady || wasConnecting;
+            emitDetail = emitAlways || string.IsNullOrEmpty(_connectedName) ? nextDetail : _connectedName;
+            sinkGenToStop = _audioSink.StreamGeneration;
             _connGen++;
             _sessionGen++;
             _audioGen++;
@@ -534,10 +543,12 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         try { connCts?.Cancel(); } catch { }
         try { connCts?.Dispose(); } catch { }
 
-        // Run WinRT BLE object disposal and audio teardown off the caller thread with a bounded wait
-        // so DisconnectAsync / ReconnectNowAsync can never deadlock the UI thread.
+        // Stop audio sink first (guarded by generation so a late cleanup can never kill a newer session),
+        // then dispose WinRT BLE objects off the caller thread with a bounded wait.
         var cleanupTask = Task.Run(() =>
         {
+            try { _audioSink.Stop(sinkGenToStop); } catch { }
+
             if (audioChar != null) { try { audioChar.ValueChanged -= OnAudioNotification; } catch { } }
             if (controlChar != null) { try { controlChar.ValueChanged -= OnControlNotification; } catch { } }
             if (batteryChar != null) { try { batteryChar.ValueChanged -= OnBatteryNotification; } catch { } }
@@ -548,7 +559,6 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             try { if (gattSession != null) gattSession.MaintainConnection = false; } catch { }
             try { gattSession?.Dispose(); } catch { }
             try { device?.Dispose(); } catch { }
-            try { _audioSink.Stop(); } catch { }
         });
 
         using var cleanupDelayCts = new CancellationTokenSource();
@@ -587,16 +597,16 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
     }
 
     public Task<bool> StartVoiceAsync(string triggerSource = "Host") =>
-        StartVoiceCoreAsync(triggerSource, remoteHoldToTalk: false);
+        StartVoiceCoreAsync(triggerSource, remoteHoldToTalk: false, beginNativeSmartToggle: false);
 
-    private async Task<bool> StartVoiceCoreAsync(string triggerSource, bool remoteHoldToTalk)
+    private async Task<bool> StartVoiceCoreAsync(string triggerSource, bool remoteHoldToTalk, bool beginNativeSmartToggle)
     {
         if (Volatile.Read(ref _disposed) != 0) return false;
 
         GattCharacteristic? tx;
         ushort version;
         byte codec;
-        int connGen, sessGen, audioGen;
+        int connGen, sessGen, audioGen, sinkGen;
         TaskCompletionSource<bool> startTcs;
         CancellationToken connToken;
         bool phaseChanged;
@@ -615,6 +625,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             connToken = _connCts?.Token ?? CancellationToken.None;
 
             _audioSink.Prepare();
+            sinkGen = _audioSink.StreamGeneration;
+            _activeSinkGen = sinkGen;
             EnqueueAudio(new AudioWork(WorkKind.Reset, audioGen, null, 0, 0, _activeSampleRate, 0, 0, 0, 0, null));
 
             phaseChanged = TrySetPhaseLocked(VoicePhase.Opening);
@@ -636,7 +648,12 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             ResetSessionAudioMetrics();
             _triggerSource = triggerSource;
             _sessionStartedAt = DateTime.Now;
-            _sessionOpenStartTick = Environment.TickCount64;
+            long openStartTick = Environment.TickCount64;
+            _sessionOpenStartTick = openStartTick;
+            if (beginNativeSmartToggle)
+                _nativeToggle.BeginPhysicalPress(openStartTick);
+            else
+                _nativeToggle.Reset();
             _audioStartTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             startTcs = _audioStartTcs;
         }
@@ -665,7 +682,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             if (sessionStale || currentPhase is VoicePhase.Idle or VoicePhase.Draining)
             {
                 if (shouldStopSink && audioReady)
-                    await StopAudioSinkBoundedAsync(timeoutMs: 800).ConfigureAwait(false);
+                    await StopAudioSinkBoundedAsync(timeoutMs: 800, expectedSinkGen: sinkGen).ConfigureAwait(false);
                 return false;
             }
 
@@ -733,7 +750,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         GattCharacteristic? tx;
         byte sessionId;
         ushort version;
-        int connGen, sessGen, audioGen, frameSize, sampleRate;
+        int connGen, sessGen, audioGen, sinkGen, frameSize, sampleRate;
         float gain;
         TaskCompletionSource<bool> stopTcs;
         long closeStart = Environment.TickCount64;
@@ -768,6 +785,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             connGen = _connGen;
             sessGen = _sessionGen;
             audioGen = _audioGen;
+            sinkGen = _activeSinkGen;
             frameSize = _frameSize;
             sampleRate = _activeSampleRate;
             gain = LinearGain;
@@ -816,7 +834,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                 KodaLog.Warn("BLE", $"Audio sink drain error during stop: {ex.Message}");
             }
 
-            await StopAudioSinkBoundedAsync(timeoutMs: 800).ConfigureAwait(false);
+            await StopAudioSinkBoundedAsync(timeoutMs: 800, expectedSinkGen: sinkGen).ConfigureAwait(false);
         }
         finally
         {
@@ -889,11 +907,17 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         return await startTask.ConfigureAwait(false);
     }
 
-    private async Task StopAudioSinkBoundedAsync(int timeoutMs)
+    private async Task StopAudioSinkBoundedAsync(int timeoutMs, int? expectedSinkGen = null)
     {
         var stopTask = Task.Run(() =>
         {
-            try { _audioSink.Stop(); }
+            try
+            {
+                if (expectedSinkGen.HasValue)
+                    _audioSink.Stop(expectedSinkGen.Value);
+                else
+                    _audioSink.Stop();
+            }
             catch (Exception ex) { KodaLog.Warn("BLE", $"Audio sink stop threw: {ex.Message}"); }
         });
 
@@ -913,6 +937,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         {
             _sessionGen++;
             _audioGen++;
+            _activeSinkGen = _audioSink.StreamGeneration;
             _triggerSource = triggerSource;
             _sessionStartedAt = DateTime.Now;
             _streamingStartedTick = Environment.TickCount64;
@@ -922,16 +947,29 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         if (phaseChanged) PhaseChanged?.Invoke(VoicePhase.Streaming);
     }
 
+    internal void SetConnectingStateForTest()
+    {
+        lock (_lock)
+        {
+            _connGen++;
+            _connectionState = ConnectionState.Connecting;
+            _connectionDetail = "正在连接遥控器…";
+        }
+    }
+
     private async Task AbortOpeningAsync(int connGen, int sessGen)
     {
         bool emitEnd = false;
         bool phaseChanged = false;
+        int sinkGen;
         lock (_lock)
         {
             if (connGen != _connGen || sessGen != _sessionGen || _phase != VoicePhase.Opening) return;
             _watchdogTimer?.Dispose(); _watchdogTimer = null;
             _keepAliveTimer?.Dispose(); _keepAliveTimer = null;
             _consecutiveExtendFailures = 0;
+            _nativeToggle.Reset();
+            sinkGen = _activeSinkGen;
             emitEnd = _voiceStartedEmitted;
             _voiceStartedEmitted = false;
             _cancelOpenPending = false;
@@ -945,7 +983,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             phaseChanged = TrySetPhaseLocked(VoicePhase.Idle);
         }
         if (phaseChanged) PhaseChanged?.Invoke(VoicePhase.Idle);
-        await StopAudioSinkBoundedAsync(timeoutMs: 800).ConfigureAwait(false);
+        await StopAudioSinkBoundedAsync(timeoutMs: 800, expectedSinkGen: sinkGen).ConfigureAwait(false);
         AudioLevelChanged?.Invoke(0f);
         if (emitEnd) VoiceEnded?.Invoke(null);
     }
@@ -994,7 +1032,6 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
     private void HandleNativeAssistantButton()
     {
-        long now = Environment.TickCount64;
         VoicePhase phase;
         lock (_lock) phase = _phase;
 
@@ -1009,12 +1046,11 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
         if (NativeVoiceMode == NativeVoiceMode.SmartToggle)
         {
-            lock (_lock) _nativeToggle.BeginPhysicalPress(now);
-            _ = StartVoiceCoreAsync("Assistant-Native", remoteHoldToTalk: false);
+            _ = StartVoiceCoreAsync("Assistant-Native", remoteHoldToTalk: false, beginNativeSmartToggle: true);
         }
         else
         {
-            _ = StartVoiceCoreAsync("Assistant-Hold", remoteHoldToTalk: true);
+            _ = StartVoiceCoreAsync("Assistant-Hold", remoteHoldToTalk: true, beginNativeSmartToggle: false);
         }
     }
 
@@ -1031,6 +1067,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         bool phaseChanged = false;
         int connGen = 0;
         int sessGen = 0;
+        int sinkGen = 0;
         string? renewalLog = null;
 
         lock (_lock)
@@ -1086,6 +1123,8 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                     {
                         // Prepare buffer under lock without blocking WinRT GATT callback thread on WASAPI init
                         if (!_audioSink.Prepare()) return;
+                        sinkGen = _audioSink.StreamGeneration;
+                        _activeSinkGen = sinkGen;
                         startRemoteSinkAsync = true;
                         _sessionGen++;
                         int aGen = ++_audioGen;
@@ -1113,6 +1152,10 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
                         if (NativeVoiceMode == NativeVoiceMode.SmartToggle)
                         {
                             _nativeToggle.BeginPhysicalPress(openNow);
+                        }
+                        else
+                        {
+                            _nativeToggle.Reset();
                         }
                     }
                     else return;
@@ -1159,7 +1202,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
 
         if (startRemoteSinkAsync && !shouldCancel)
         {
-            _ = StartRemoteAudioSinkAsync(connGen, sessGen);
+            _ = StartRemoteAudioSinkAsync(connGen, sessGen, sinkGen);
         }
 
         if (shouldStopHandsFree)
@@ -1182,7 +1225,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
         }
     }
 
-    private async Task StartRemoteAudioSinkAsync(int expectedConnGen, int expectedSessGen)
+    private async Task StartRemoteAudioSinkAsync(int expectedConnGen, int expectedSessGen, int expectedSinkGen)
     {
         bool started = await StartAudioSinkBoundedAsync(preservePreparedBuffer: true, timeoutMs: 2500).ConfigureAwait(false);
 
@@ -1198,7 +1241,7 @@ public sealed class G9N9NBluetoothLink : IG9N9NLink
             {
                 bool anyActive;
                 lock (_lock) anyActive = _phase is VoicePhase.Opening or VoicePhase.Streaming or VoicePhase.Draining;
-                if (!anyActive) await StopAudioSinkBoundedAsync(timeoutMs: 800).ConfigureAwait(false);
+                if (!anyActive) await StopAudioSinkBoundedAsync(timeoutMs: 800, expectedSinkGen: expectedSinkGen).ConfigureAwait(false);
             }
             return;
         }

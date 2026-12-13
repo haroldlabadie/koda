@@ -90,6 +90,7 @@ public sealed class VbCableAudioSink : IAudioSink
     private Timer? _volumeGuardTimer;
     private int _volumeGuardInFlight;
     private int _streamGen;
+    private int _ownerGen;
     private volatile bool _stopRequested;
     private volatile bool _disposed;
     private int _recoveryAttempts;
@@ -99,6 +100,11 @@ public sealed class VbCableAudioSink : IAudioSink
     public bool IsPlaying
     {
         get { lock (_lock) return _wasapiOut is { PlaybackState: PlaybackState.Playing }; }
+    }
+
+    public int StreamGeneration
+    {
+        get { lock (_lock) return _ownerGen; }
     }
 
     public VbCableAudioSink()
@@ -171,6 +177,7 @@ public sealed class VbCableAudioSink : IAudioSink
         lock (_lock)
         {
             if (_disposed) return false;
+            _ownerGen++;
             _stopRequested = false;
             _recoveryAttempts = 0;
 
@@ -244,7 +251,11 @@ public sealed class VbCableAudioSink : IAudioSink
 
             if (_wasapiOut != null && _buffer != null && _wasapiOut.PlaybackState == PlaybackState.Playing)
             {
-                if (!preservePreparedBuffer) _preRoll?.Reset();
+                if (!preservePreparedBuffer)
+                {
+                    if (resetRecovery) _ownerGen++;
+                    _preRoll?.Reset();
+                }
                 existingDeviceId = _activeDeviceId;
                 alreadyPlaying = true;
                 myGen = _streamGen;
@@ -257,6 +268,10 @@ public sealed class VbCableAudioSink : IAudioSink
                     preparedBuf = _buffer;
                     preparedPre = _preRoll;
                     _preparedBufferClaimed = true;
+                }
+                else if (resetRecovery)
+                {
+                    _ownerGen++;
                 }
                 DetachStreamLocked(preserveBuffer: reusePrepared, out oldOut, out oldHandler, out oldDev, out oldTimer);
                 myGen = _streamGen;
@@ -424,6 +439,16 @@ public sealed class VbCableAudioSink : IAudioSink
 
     public void Stop()
     {
+        StopCore(expectedGeneration: null);
+    }
+
+    public void Stop(int expectedGeneration)
+    {
+        StopCore(expectedGeneration);
+    }
+
+    private void StopCore(int? expectedGeneration)
+    {
         WasapiOut? wasapiOut;
         EventHandler<StoppedEventArgs>? stoppedHandler;
         MMDevice? ownedDevice;
@@ -431,6 +456,10 @@ public sealed class VbCableAudioSink : IAudioSink
 
         lock (_lock)
         {
+            if (expectedGeneration.HasValue && _ownerGen != expectedGeneration.Value)
+                return;
+
+            _ownerGen++;
             _stopRequested = true;
             DetachStreamLocked(preserveBuffer: false, out wasapiOut, out stoppedHandler, out ownedDevice, out volumeGuardTimer);
         }
@@ -816,6 +845,7 @@ public sealed class VbCableAudioSink : IAudioSink
         {
             if (_disposed) return;
             _disposed = true;
+            _ownerGen++;
             _stopRequested = true;
             DetachStreamLocked(preserveBuffer: false, out wasapiOut, out stoppedHandler, out ownedDevice, out volumeGuardTimer);
         }

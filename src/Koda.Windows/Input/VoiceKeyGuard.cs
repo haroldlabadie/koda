@@ -10,14 +10,16 @@ namespace Koda.Windows.Input;
 public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
 {
     private const long StaleHoldTimeoutMs = 5_000;
-    private const long HardHoldCapMs = 310_000;
+    public const int DefaultReleaseGraceMs = 500;
 
     private delegate IntPtr HookProc(int code, IntPtr message, IntPtr data);
 
     private IntPtr _hook;
     private HookProc? _callback;
     private volatile bool _ownsF5;
+    private volatile bool _disposed;
     private long _holdStartedTick;
+    private long _releaseDeadlineTick;
     private volatile ushort[] _requiredModifiers = [];
     private int _allowedUsbDowns;
     private int _allowedUsbUps;
@@ -36,6 +38,7 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
 
     public bool Install()
     {
+        if (_disposed) return false;
         if (Volatile.Read(ref _hook) != IntPtr.Zero) return true;
         _callback = OnKeyboard;
         IntPtr hook = SetWindowsHookExW(13, _callback, GetModuleHandleW(null), 0);
@@ -53,7 +56,9 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
 
     public void BeginShortcutHold(string shortcut, bool isHoldToTalk)
     {
+        if (_disposed) return;
         _ownsF5 = false;
+        Volatile.Write(ref _releaseDeadlineTick, 0);
         if (Win32InputSender.TryParseShortcut(shortcut, out var mods, out ushort key) && key == Win32InputSender.VK_F5)
         {
             _requiredModifiers = mods.ToArray();
@@ -76,10 +81,29 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
     /// </summary>
     public void PrepareHoldRelease()
     {
-        if (_ownsF5)
+        if (_disposed || !_ownsF5) return;
+        Volatile.Write(ref _releaseDeadlineTick, 0);
+        Interlocked.Increment(ref _allowedUsbUps);
+    }
+
+    /// <summary>
+    /// Keeps any remaining synthetic USB/IP F5 tokens alive for a short delivery grace window
+    /// after SendClick/Release returns, then clears ownership once consumed or expired.
+    /// </summary>
+    public void CompleteShortcutRelease(int graceMs = DefaultReleaseGraceMs) =>
+        CompleteShortcutReleaseAt(Environment.TickCount64, graceMs);
+
+    internal void CompleteShortcutReleaseAt(long nowTick, int graceMs = DefaultReleaseGraceMs)
+    {
+        if (_disposed || !_ownsF5) return;
+        if (Volatile.Read(ref _allowedUsbDowns) <= 0 && Volatile.Read(ref _allowedUsbUps) <= 0)
         {
-            Interlocked.Increment(ref _allowedUsbUps);
+            EndShortcutHold();
+            return;
         }
+
+        long deadline = nowTick + Math.Max(0, graceMs);
+        Volatile.Write(ref _releaseDeadlineTick, deadline == 0 ? 1 : deadline);
     }
 
     public void EndShortcutHold()
@@ -88,6 +112,7 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
         _requiredModifiers = [];
         Volatile.Write(ref _allowedUsbDowns, 0);
         Volatile.Write(ref _allowedUsbUps, 0);
+        Volatile.Write(ref _releaseDeadlineTick, 0);
     }
 
     private static bool TryConsumeToken(ref int counter)
@@ -116,22 +141,49 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
 
         if (_ownsF5)
         {
+            long deadline = Volatile.Read(ref _releaseDeadlineTick);
             long heldMs = nowTick - Volatile.Read(ref _holdStartedTick);
-            if (heldMs > HardHoldCapMs || (heldMs > StaleHoldTimeoutMs && !isVoiceActive()))
+
+            if (deadline != 0 && nowTick > deadline)
             {
-                _ownsF5 = false;
+                EndShortcutHold();
+            }
+            else if (deadline == 0 && heldMs > StaleHoldTimeoutMs && !isVoiceActive())
+            {
+                EndShortcutHold();
             }
             else
             {
+                // Expire any stale unconsumed KeyDown token after StaleHoldTimeoutMs without
+                // revoking _ownsF5 while voice is still active (supports 10-min / unlimited holds).
+                if (deadline == 0 && heldMs > StaleHoldTimeoutMs)
+                {
+                    Volatile.Write(ref _allowedUsbDowns, 0);
+                }
+
                 if (isUp)
                 {
                     if (TryConsumeToken(ref _allowedUsbUps))
+                    {
+                        if (deadline != 0 &&
+                            Volatile.Read(ref _allowedUsbDowns) <= 0 &&
+                            Volatile.Read(ref _allowedUsbUps) <= 0)
+                        {
+                            EndShortcutHold();
+                        }
                         return false;
+                    }
                 }
                 else if (Volatile.Read(ref _allowedUsbDowns) > 0 &&
                          AreRequiredModifiersDown(isModifierDown ?? Win32InputSender.IsKeyPhysicallyDown) &&
                          TryConsumeToken(ref _allowedUsbDowns))
                 {
+                    if (deadline != 0 &&
+                        Volatile.Read(ref _allowedUsbDowns) <= 0 &&
+                        Volatile.Read(ref _allowedUsbUps) <= 0)
+                    {
+                        EndShortcutHold();
+                    }
                     return false;
                 }
                 return true;
@@ -179,6 +231,7 @@ public sealed class VoiceKeyGuard(Func<bool> isVoiceActive) : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         EndShortcutHold();
         CleanupHook();
         GC.KeepAlive(_callback);

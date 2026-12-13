@@ -98,9 +98,16 @@ public sealed class G9N9NEtwReceiver : IDisposable
     public bool IsRunning { get { lock (_lifecycleLock) return _isRunning; } }
     public bool IsBound { get { lock (_stateLock) return _boundHandle.HasValue; } }
     public bool SawPacketEvents => _sawEvent402;
+    internal Func<ulong, Guid, EtwFilterHints, bool>? StartOverrideForTest { get; set; }
 
     public bool Start(ulong address, Guid marker, EtwFilterHints hints)
     {
+        if (StartOverrideForTest is { } testStart)
+        {
+            ConfigureTarget(address, marker, hints);
+            return testStart(address, marker, hints);
+        }
+
         if (!Environment.Is64BitProcess)
         {
             KodaLog.Warn("ETW", "BthPort ETW receiver requires a 64-bit process");
@@ -236,6 +243,29 @@ public sealed class G9N9NEtwReceiver : IDisposable
             _hidStart = hints.HidHandleStart;
             _hidEnd = hints.HidHandleEnd;
             _excluded = hints.ExcludedAttributes is { Length: > 0 } arr ? [.. arr] : [];
+            _probeRound = 0;
+            ResetConnectionStateLocked();
+        }
+
+        if (prevHeld != G9N9NButton.None)
+        {
+            ButtonEvent?.Invoke(prevAddr, prevHeld, false);
+        }
+    }
+
+    public void UnbindTarget()
+    {
+        ulong prevAddr = 0;
+        G9N9NButton prevHeld = G9N9NButton.None;
+        lock (_stateLock)
+        {
+            if (_held != G9N9NButton.None && _address != 0)
+            {
+                prevAddr = _address;
+                prevHeld = _held;
+            }
+            _address = 0;
+            _probeRequest = [];
             _probeRound = 0;
             ResetConnectionStateLocked();
         }
@@ -435,26 +465,25 @@ public sealed class G9N9NEtwReceiver : IDisposable
 
     private void NotifyUnexpectedStop(long runGen, string reason)
     {
-        FlushStopHandle? flushToCancel = null;
-        ulong traceToClose = InvalidTraceHandle;
-        ulong sessionToStop = 0;
-        string? sessionName = null;
-        Guid sessionGuid = default;
-
+        bool stopped = false;
         lock (_lifecycleLock)
         {
             if (!_isRunning || _runGen != runGen) return;
 
             _isRunning = false;
             _runGen++;
-            flushToCancel = _flushStop;
+            var flushToCancel = _flushStop;
             _flushStop = null;
 
+            ulong traceToClose = InvalidTraceHandle;
             if (_traceHandle is not (0 or InvalidTraceHandle))
             {
                 traceToClose = _traceHandle;
                 _traceHandle = InvalidTraceHandle;
             }
+            ulong sessionToStop = 0;
+            string? sessionName = null;
+            Guid sessionGuid = default;
             if (_sessionHandle != 0)
             {
                 sessionToStop = _sessionHandle;
@@ -466,18 +495,22 @@ public sealed class G9N9NEtwReceiver : IDisposable
             {
                 _traceThread = null;
             }
+
+            // Keep CloseTrace and StopSession serialized under _lifecycleLock so a concurrent
+            // Start() reusing the fixed session name cannot have its newly created session killed.
+            flushToCancel?.CancelAndRelease();
+            if (traceToClose is not (0 or InvalidTraceHandle))
+            {
+                try { CloseTrace(traceToClose); } catch { }
+            }
+            if (sessionToStop != 0)
+            {
+                StopSession(sessionToStop, sessionName, sessionGuid);
+            }
+            stopped = true;
         }
 
-        flushToCancel?.CancelAndRelease();
-        if (traceToClose is not (0 or InvalidTraceHandle))
-        {
-            try { CloseTrace(traceToClose); } catch { }
-        }
-        if (sessionToStop != 0)
-        {
-            StopSession(sessionToStop, sessionName, sessionGuid);
-        }
-
+        if (!stopped) return;
         KodaLog.Warn("ETW", $"ETW receiver stopped unexpectedly: {reason}");
         ThreadPool.QueueUserWorkItem(_ => UnexpectedStop?.Invoke(reason));
     }
@@ -805,24 +838,23 @@ public sealed class G9N9NEtwReceiver : IDisposable
     public void Stop()
     {
         Thread? thread;
-        FlushStopHandle? flushToCancel;
-        ulong traceToClose = InvalidTraceHandle;
-        ulong sessionToStop = 0;
-        string? sessionName = null;
-        Guid sessionGuid = default;
 
         lock (_lifecycleLock)
         {
             _isRunning = false;
             _runGen++;
-            flushToCancel = _flushStop;
+            var flushToCancel = _flushStop;
             _flushStop = null;
 
+            ulong traceToClose = InvalidTraceHandle;
             if (_traceHandle is not (0 or InvalidTraceHandle))
             {
                 traceToClose = _traceHandle;
                 _traceHandle = InvalidTraceHandle;
             }
+            ulong sessionToStop = 0;
+            string? sessionName = null;
+            Guid sessionGuid = default;
             if (_sessionHandle != 0)
             {
                 sessionToStop = _sessionHandle;
@@ -833,17 +865,19 @@ public sealed class G9N9NEtwReceiver : IDisposable
 
             thread = _traceThread;
             _traceThread = null;
-            FreeBuffersLocked();
-        }
 
-        flushToCancel?.CancelAndRelease();
-        if (traceToClose is not (0 or InvalidTraceHandle))
-        {
-            try { CloseTrace(traceToClose); } catch { }
-        }
-        if (sessionToStop != 0)
-        {
-            StopSession(sessionToStop, sessionName, sessionGuid);
+            // Keep CloseTrace and StopSession inside _lifecycleLock to serialize against Start();
+            // only thread.Join runs outside the lock so RunTraceLoop can never deadlock on exit.
+            flushToCancel?.CancelAndRelease();
+            if (traceToClose is not (0 or InvalidTraceHandle))
+            {
+                try { CloseTrace(traceToClose); } catch { }
+            }
+            if (sessionToStop != 0)
+            {
+                StopSession(sessionToStop, sessionName, sessionGuid);
+            }
+            FreeBuffersLocked();
         }
 
         if (thread != null && thread != Thread.CurrentThread && thread.IsAlive)
@@ -896,7 +930,13 @@ public sealed class G9N9NEtwReceiver : IDisposable
                 LoggerNameOffset = (uint)structSize
             };
             Marshal.StructureToPtr(prop, buf, false);
-            ControlTraceW(sessionHandle, sessionName, buf, 1);
+            uint res = ControlTraceW(sessionHandle, sessionHandle != 0 ? null : sessionName, buf, 1);
+            if (sessionHandle != 0 && res != 0 && res != ErrorWmiInstanceNotFound && !string.IsNullOrEmpty(sessionName))
+            {
+                Marshal.Copy(new byte[bufSize], 0, buf, bufSize);
+                Marshal.StructureToPtr(prop, buf, false);
+                ControlTraceW(0, sessionName, buf, 1);
+            }
         }
         catch { }
         finally
